@@ -40,6 +40,14 @@ enum class MicGateMode {
     Custom = 1,
 };
 
+constexpr int kUiPosUnset = -100000;
+
+enum class UiThemeMode {
+    System = 0,
+    Light = 1,
+    Dark = 2,
+};
+
 struct MicMixSettings {
     int         configVersion = 1;
     SourceMode  sourceMode = SourceMode::Loopback;
@@ -65,6 +73,13 @@ struct MicMixSettings {
     bool        micUseSmoothGate = true;
     bool        micUseKeyboardGuard = true;
     bool        micForceTsFilters = true;
+    UiThemeMode uiThemeMode = UiThemeMode::System;
+    bool        uiMiniMode = false;     // reopen the settings UI in mini mode
+    bool        uiMiniPinned = false;   // mini window stays on top
+    int         uiMiniX = kUiPosUnset;  // last mini window position (screen px)
+    int         uiMiniY = kUiPosUnset;
+    std::string uiLanguage = "auto";    // "auto" (follow TeamSpeak) or a language code
+    bool        uiUpdateCheck = true;    // look for new releases on GitHub
 };
 
 struct LoopbackDeviceInfo {
@@ -110,6 +125,8 @@ struct TelemetrySnapshot {
     bool  micClipRecent = false;
     float micRmsDbfs = -120.0f;
     float micPeakDbfs = -120.0f;
+    bool  transmitting = false;   // TeamSpeak sent a voice packet within the last moment
+    bool  captureActive = false;  // TeamSpeak delivers capture frames (connected to a server)
 };
 
 extern TS3Functions g_ts3Functions;
@@ -145,6 +162,8 @@ private:
     static SourceMode SourceModeFromString(const std::string& value);
     static std::string MicGateModeToString(MicGateMode mode);
     static MicGateMode MicGateModeFromString(const std::string& value);
+    static std::string UiThemeModeToString(UiThemeMode mode);
+    static UiThemeMode UiThemeModeFromString(const std::string& value);
 };
 
 template <typename T>
@@ -281,6 +300,7 @@ private:
     std::atomic_uint64_t micClipEvents_{0};
     std::atomic_uint64_t reconnectsMirror_{0};
     std::atomic_uint64_t lastConsumeTickMs_{0};
+    std::atomic_uint64_t lastSendTickMs_{0};
     std::atomic_uint64_t lastMusicSignalTickMs_{0};
     std::atomic_uint64_t lastSourceClipTickMs_{0};
     std::atomic_uint64_t lastMicClipTickMs_{0};

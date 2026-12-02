@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "i18n.h"
+#include "update_check.h"
 #include "micmix_core.h"
 
 namespace {
@@ -162,6 +164,149 @@ bool TestOversizedConfigIgnored() {
     return pass;
 }
 
+bool TestUiThemeRoundTrip() {
+    const fs::path base = MakeUniqueBaseDir("ui_theme");
+    ConfigStore store(base.string());
+    bool pass = true;
+
+    MicMixSettings defaults{};
+    pass &= Expect(defaults.uiThemeMode == UiThemeMode::System, "Theme should default to system");
+
+    MicMixSettings settings{};
+    settings.uiThemeMode = UiThemeMode::Dark;
+    std::string error;
+    pass &= Expect(store.Save(settings, error), "Save(ui_theme) should succeed: " + error);
+
+    MicMixSettings loaded{};
+    std::string warning;
+    pass &= Expect(store.Load(loaded, warning), "Load(ui_theme) should succeed");
+    pass &= Expect(loaded.uiThemeMode == UiThemeMode::Dark, "Dark theme should survive save/load");
+
+    if (!WriteFile(store.ConfigPath(), "ui.theme=light\n")) {
+        std::cerr << "FAIL: could not write config file for ui_theme" << std::endl;
+        return false;
+    }
+    MicMixSettings light{};
+    pass &= Expect(store.Load(light, warning), "Load(ui_theme light) should succeed");
+    pass &= Expect(light.uiThemeMode == UiThemeMode::Light, "INI ui.theme=light should be parsed");
+
+    if (!WriteFile(store.ConfigPath(), "ui.theme=neon\n")) {
+        std::cerr << "FAIL: could not write config file for ui_theme" << std::endl;
+        return false;
+    }
+    MicMixSettings unknown{};
+    pass &= Expect(store.Load(unknown, warning), "Load(ui_theme unknown) should succeed");
+    pass &= Expect(unknown.uiThemeMode == UiThemeMode::System, "Unknown ui.theme should fall back to system");
+    return pass;
+}
+
+bool TestMiniWindowStateRoundTrip() {
+    const fs::path base = MakeUniqueBaseDir("ui_mini");
+    ConfigStore store(base.string());
+    bool pass = true;
+
+    MicMixSettings defaults{};
+    pass &= Expect(!defaults.uiMiniMode && !defaults.uiMiniPinned, "Mini mode should default to off and unpinned");
+    pass &= Expect(defaults.uiMiniX == kUiPosUnset && defaults.uiMiniY == kUiPosUnset, "Mini position should default to unset");
+
+    MicMixSettings settings{};
+    settings.uiMiniMode = true;
+    settings.uiMiniPinned = true;
+    settings.uiMiniX = -1700;
+    settings.uiMiniY = 240;
+    std::string error;
+    pass &= Expect(store.Save(settings, error), "Save(ui_mini) should succeed: " + error);
+
+    MicMixSettings loaded{};
+    std::string warning;
+    pass &= Expect(store.Load(loaded, warning), "Load(ui_mini) should succeed");
+    pass &= Expect(loaded.uiMiniMode, "Mini mode should survive save/load");
+    pass &= Expect(loaded.uiMiniPinned, "Mini pin state should survive save/load");
+    pass &= Expect(loaded.uiMiniX == -1700 && loaded.uiMiniY == 240, "Mini position (incl. negative x) should survive save/load");
+
+    if (!WriteFile(store.ConfigPath(), "ui.mini.x=50\nui.mini.y=999999\n")) {
+        std::cerr << "FAIL: could not write config file for ui_mini" << std::endl;
+        return false;
+    }
+    MicMixSettings bogus{};
+    pass &= Expect(store.Load(bogus, warning), "Load(ui_mini bogus) should succeed");
+    pass &= Expect(bogus.uiMiniX == kUiPosUnset && bogus.uiMiniY == kUiPosUnset, "Out-of-range position should reset both coordinates");
+    return pass;
+}
+
+// Builds the bytes of a SQLite record (key TEXT, value TEXT) the way TeamSpeak stores
+// Application.Language, surrounded by unrelated page content.
+std::vector<unsigned char> FakeSettingsDbImage(const std::string& value, bool withRowidAlias) {
+    std::vector<unsigned char> img(300, 0x00);
+    img[10] = 'L'; // decoy bytes that must not match
+    const std::string key = "Language";
+    std::vector<unsigned char> header;
+    if (withRowidAlias) header.push_back(0); // NULL column for an INTEGER PRIMARY KEY alias
+    header.push_back(static_cast<unsigned char>(13 + 2 * key.size()));
+    header.push_back(static_cast<unsigned char>(13 + 2 * value.size()));
+    img.push_back(static_cast<unsigned char>(header.size() + 1));
+    img.insert(img.end(), header.begin(), header.end());
+    img.insert(img.end(), key.begin(), key.end());
+    img.insert(img.end(), value.begin(), value.end());
+    img.insert(img.end(), 50, 0x00);
+    return img;
+}
+
+bool TestI18nLanguageDetection() {
+    bool pass = true;
+    pass &= Expect(I18nNormalize("de_DE") == "de", "de_DE should normalize to de");
+    pass &= Expect(I18nNormalize("pt-BR") == "pt", "pt-BR should normalize to pt");
+    pass &= Expect(I18nNormalize("zh_CN") == "zh", "zh_CN should normalize to zh");
+    pass &= Expect(I18nNormalize("xx_YY").empty(), "Unsupported languages should normalize to empty");
+
+    pass &= Expect(I18nFindLanguageInBytes(FakeSettingsDbImage("de_DE", false)) == "de_DE", "Language value should be read from a key/value record");
+    pass &= Expect(I18nFindLanguageInBytes(FakeSettingsDbImage("fr", true)) == "fr", "Language value should be read with a rowid alias column");
+    pass &= Expect(I18nFindLanguageInBytes(FakeSettingsDbImage("<script>", false)).empty(), "Implausible language values should be ignored");
+    std::vector<unsigned char> noKey(500, 0x41);
+    pass &= Expect(I18nFindLanguageInBytes(noKey).empty(), "Missing key should yield an empty result");
+
+    I18nApply("de");
+    pass &= Expect(I18nActiveCode() == "de", "Explicit language should be applied");
+    pass &= Expect(std::wstring(Tr(Str::NavSource)) == L"Quelle", "German translation should be used");
+    I18nApply("en");
+    pass &= Expect(std::wstring(Tr(Str::NavSource)) == L"Source", "English translation should be used");
+    for (const auto& lang : I18nLanguages()) {
+        I18nApply(lang.code);
+        for (int i = 0; i < static_cast<int>(Str::Count); ++i) {
+            if (Tr(static_cast<Str>(i))[0] == L'\0' && static_cast<Str>(i) != Str::Count) {
+                pass &= Expect(false, std::string("Empty translation in ") + lang.code + " for id " + std::to_string(i));
+            }
+        }
+    }
+    I18nApply("en");
+
+    MicMixSettings s{};
+    pass &= Expect(s.uiLanguage == "auto", "Language should default to auto");
+    return pass;
+}
+
+bool TestUpdateCheckHelpers() {
+    bool pass = true;
+    pass &= Expect(IsNewerVersion("v1.5.0", "1.4.0"), "v1.5.0 should be newer than 1.4.0");
+    pass &= Expect(IsNewerVersion("1.4.10", "1.4.9"), "1.4.10 should be newer than 1.4.9 (numeric compare)");
+    pass &= Expect(IsNewerVersion("2.0.0", "1.99.99"), "Major bump should be newer");
+    pass &= Expect(!IsNewerVersion("v1.4.0", "1.4.0"), "Same version should not be newer");
+    pass &= Expect(!IsNewerVersion("1.3.9", "1.4.0"), "Older version should not be newer");
+    pass &= Expect(!IsNewerVersion("v1.5.0-beta", "1.4.0"), "Malformed versions should be ignored");
+
+    std::string tag;
+    const std::string release =
+        "{\"url\":\"https://api.github.com/repos/o/r/releases/1\",\"html_url\":\"https://github.com/o/r/releases/tag/v1.5.0\","
+        "\"id\":1,\"tag_name\": \"v1.5.0\",\"name\":\"MicMix 1.5.0\",\"author\":{\"html_url\":\"https://github.com/o\"}}";
+    pass &= Expect(ParseReleaseTag(release, tag) && tag == "v1.5.0", "tag_name should be parsed from a release object");
+    pass &= Expect(!ParseReleaseTag("{\"message\":\"Not Found\"}", tag), "Error responses should not yield a tag");
+    pass &= Expect(!ParseReleaseTag("{\"tag_name\":\"<script>\"}", tag), "Non-version tags should be rejected");
+
+    MicMixSettings s{};
+    pass &= Expect(s.uiUpdateCheck, "Update check should be on by default");
+    return pass;
+}
+
 } // namespace
 
 int main() {
@@ -176,6 +321,18 @@ int main() {
         ++failed;
     }
     if (!TestOversizedConfigIgnored()) {
+        ++failed;
+    }
+    if (!TestUiThemeRoundTrip()) {
+        ++failed;
+    }
+    if (!TestMiniWindowStateRoundTrip()) {
+        ++failed;
+    }
+    if (!TestI18nLanguageDetection()) {
+        ++failed;
+    }
+    if (!TestUpdateCheckHelpers()) {
         ++failed;
     }
     CleanupTempDirs();

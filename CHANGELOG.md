@@ -2,6 +2,74 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+## [1.5.1] - 2026-12-02
+
+### Added
+
+- The status card shows whether TeamSpeak really sends right now. If not, it says why: not connected to a server, music only while you talk (with an `Always send` button), waiting for music, or TeamSpeak not sending.
+- Mini mode has a `Send music all the time` switch, and its bottom line shows why nothing is sent.
+- DatMayo is listed as co-author (TeamSpeak plugin info, sidebar, README).
+
+### Fixed
+
+- Music is sent reliably with voice activation: while MicMix forces transmission it now notices within 250 ms when TeamSpeak switches voice activation or the input back on and re-applies the forced state, instead of only every 12 seconds (music was only heard while speaking).
+- With `Send music when mic is silent`, the microphone no longer stays open the whole time: in the default `auto_ts` gate mode MicMix gates the mic on its input level against your TeamSpeak voice activation level, because TeamSpeak's own talk status is meaningless while its voice activation is off. Muting the mic is no longer needed to avoid sending room noise.
+- Sidebar and other buttons no longer flicker when the mouse moves over them.
+
+## [1.5.0] - 2026-11-15
+
+### Added
+
+- Update notice: when the settings open, MicMix asks GitHub once per TeamSpeak session for the latest release of `DatMayo/MicMix`. If it is newer than the running version, a button in the sidebar links to the release page. Can be turned off on the `Appearance` page (`ui.update_check`). The repository is a CMake option (`MICMIX_UPDATE_REPO`).
+
+## [1.4.0] - 2026-11-15
+
+### Added
+
+- Mini mode remembers its state: if MicMix was closed in mini mode it reopens in mini mode, at the last position and with the same pin state (`ui.mini.*` in the config). A saved position on a disconnected monitor is ignored.
+- Translations: the settings window, mini mode and the TeamSpeak menu entry are available in English, German, French, Spanish, Italian, Portuguese, Dutch, Polish, Russian, Turkish, Czech and Chinese. By default MicMix follows the TeamSpeak client language (`settings.db`), then the Windows display language, then English. The `Appearance` page has a language selector that switches live (`ui.language` in the config).
+- Faster repaints: one reused back buffer per window, painting clipped to the changed area, no per-call GDI objects; the status timer idles while no MicMix window is visible.
+- `actions/checkout` updated to v7.0.1 (Node 24), removing the Node 20 deprecation warning.
+- Every CI run attaches the built `.ts3_plugin` as a downloadable artifact (kept 14 days), so changes can be tested in TeamSpeak before merging.
+
+### Fixed
+
+- Settings and mini window now follow per-monitor DPI: moving a window to a monitor with a different scaling rescales fonts, layout and window size instead of staying blurry or cropped.
+- The window is sized for the monitor's scaling when it opens; at 125 % or 150 % it was previously created too small for its content.
+
+## [1.3.1] - 2026-11-15
+
+### Fixed
+
+- Stop the microphone dropdown from flickering (3c6b59c)
+
+### Changed
+
+- Remove orphaned vst3sdk submodule entry (0ab8aca)
+
+## [1.3.0] - 2026-11-15
+
+### Added
+
+- Dark mode for the settings window with an `Appearance` selector (`System` / `Light` / `Dark`). `System` follows the Windows app theme live; the choice is saved as `ui.theme` in the config.
+- Dark window title bar and matching caption colors (Windows 10 1809+ / Windows 11).
+- One-shot build script `scripts/build.ps1` (plus `build.cmd` for double-click): fetches pinned dependencies, configures, builds, runs tests, packages the `.ts3_plugin` and can optionally install the plugin into the local TeamSpeak 3 client (`-Install`).
+
+### Changed
+
+- New settings window in the Windows 11 style: sidebar navigation (Source, Mix, Hotkeys, Appearance, Diagnostics), a status card with a master On/Off switch on every page, and settings grouped as rows in cards. The last open page is remembered.
+- Mini mode: a compact, draggable window with a large power button, source chip, volume slider, music/mic meters and mute buttons. It can be pinned on top and expanded back into the full window.
+- Anti-aliased drawing via GDI+, on/off switches instead of checkboxes, custom-painted dropdowns, slimmer slider with accent fill.
+- CI and the release workflow now run `scripts/build.ps1`, so local and CI builds follow the same steps.
+- Automated releases: `scripts/release.ps1` and the `Release` workflow (manual run or tag push) bump the version from the commits since the last tag, update the changelog, tag and publish the GitHub release.
+
+### Fixed
+
+- Added the missing `<cmath>` / `<array>` includes in the settings window (`std::floor`, `std::array`).
+- Double clicks on owner-drawn toggles no longer swallow the second click.
+
 ## [1.2.11] - 2026-05-08
 
 ### Changed

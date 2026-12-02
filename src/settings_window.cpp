@@ -1,103 +1,21 @@
 #include "settings_window.h"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-
-#include <Windows.h>
-#include <CommCtrl.h>
-#include <shellapi.h>
-#include <uxtheme.h>
-
-#include <atomic>
-#include <algorithm>
-#include <cstdio>
-#include <cwctype>
-#include <exception>
-#include <limits>
-#include <mutex>
-#include <thread>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-#include <string>
-
-#include "micmix_core.h"
-#include "micmix_version.h"
-#include "resource.h"
+#include "settings_ui.h"
 
 #pragma comment(lib, "Comctl32.lib")
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "UxTheme.lib")
+#pragma comment(lib, "Gdiplus.lib")
 
-namespace {
+namespace micmix_ui {
 
-enum ControlId {
-    IDC_TITLE = 1000,
-    IDC_SUBTITLE = 1001,
-    IDC_SOURCE = 1002,
-    IDC_RESCAN = 1005,
-    IDC_GAIN = 1006,
-    IDC_GAIN_VALUE = 1007,
-    IDC_FORCE_TX = 1008,
-    IDC_MIC_INPUT_MUTE = 1009,
-    IDC_MUTE = 1010,
-    IDC_AUTOSTART = 1011,
-    IDC_START = 1012,
-    IDC_STOP = 1013,
-    IDC_SAVE = 1014,
-    IDC_STATUS = 1015,
-    IDC_METER_TEXT = 1019,
-    IDC_MUTE_HOTKEY_SET = 1020,
-    IDC_MUTE_HOTKEY_TEXT = 1021,
-    IDC_MIC_INPUT_HOTKEY_SET = 1022,
-    IDC_MIC_INPUT_HOTKEY_TEXT = 1023,
-    IDC_MIC_DEVICE = 1024,
-    IDC_MIC_METER_TEXT = 1025,
-    IDC_MONITOR = 1026,
-    IDC_MONITOR_HINT = 1027,
-    IDC_MIC_METER_HINT = 1028,
-    IDC_GAIN_HINT = 1029,
-    IDC_FORCE_TX_HINT = 1030,
-    IDC_VERSION = 1031,
-    IDC_REPO_LINK = 1032,
-    IDC_MUSIC_CLIP_EVENTS = 1033,
-    IDC_MIC_CLIP_EVENTS = 1034,
-};
 
-enum class SourceChoiceType {
-    Loopback,
-    App,
-};
 
-enum class HotkeyCaptureTarget {
-    None,
-    MusicMute,
-    MicInputMute,
-};
 
-enum class HeaderStatusBadgeState {
-    Active,
-    Muted,
-    Off,
-    Error,
-};
 
-struct SourceChoice {
-    SourceChoiceType type = SourceChoiceType::Loopback;
-    std::string id;
-    std::string processName;
-    uint32_t pid = 0;
-};
 
-struct UiTheme {
-    COLORREF bg = RGB(241, 244, 248);
-    COLORREF card = RGB(255, 255, 255);
-    COLORREF border = RGB(212, 218, 229);
-    COLORREF text = RGB(30, 33, 41);
-    COLORREF muted = RGB(96, 105, 119);
-    COLORREF accent = RGB(33, 112, 218);
-};
+
+
 
 std::mutex g_mutex;
 std::mutex g_enumMutex;
@@ -112,6 +30,10 @@ std::vector<AppProcessInfo> g_apps;
 std::vector<SourceChoice> g_sourceChoices;
 int g_lastValidSourceSel = -1;
 UiTheme g_theme;
+UiThemeMode g_themeMode = UiThemeMode::System;
+HWND g_hoverControl = nullptr;
+ULONG_PTR g_gdiplusToken = 0;
+bool g_gdiplusReady = false;
 int g_dpi = 96;
 bool g_loadingUi = false;
 int g_hotkeyRefreshTick = 0;
@@ -133,6 +55,7 @@ std::unordered_map<uint32_t, HICON> g_appIconsByPid;
 HICON g_loopbackFallbackIcon = nullptr;
 HICON g_appFallbackIcon = nullptr;
 bool g_ownerAutostartChecked = false;
+bool g_ownerUpdateCheckChecked = true;
 bool g_ownerForceTxChecked = false;
 bool g_ownerMicInputMuteChecked = false;
 bool g_ownerMuteChecked = false;
@@ -140,27 +63,7 @@ HeaderStatusBadgeState g_headerStatusBadgeState = HeaderStatusBadgeState::Off;
 bool g_windowTitleActive = false;
 bool g_windowTitleStateValid = false;
 
-constexpr INT_PTR kSourceItemHeader = -10;
-constexpr INT_PTR kSourceItemDivider = -11;
-constexpr INT_PTR kSourceItemPlaceholder = -12;
-constexpr UINT kMsgSourceRefreshDone = WM_APP + 0x31;
-constexpr UINT kTimerStatusUpdate = 1;
-constexpr UINT kTimerDebouncedSave = 2;
-constexpr UINT kStatusTimerIntervalMs = 40;
-constexpr int kStatusDetailsEveryTicks = 3;
-constexpr int kHotkeyLabelRefreshEveryTicks = 6;
-constexpr UINT kDebouncedSaveMs = 300;
-constexpr float kMusicGainMinDb = -30.0f;
-constexpr float kMusicGainMaxDb = -2.0f;
-constexpr int kMusicGainStepPerDb = 10;
-constexpr int kMusicGainSliderMax = static_cast<int>((kMusicGainMaxDb - kMusicGainMinDb) * static_cast<float>(kMusicGainStepPerDb));
-constexpr int kSourceIconSizePx = 16;
-constexpr int kClientWidthPx = 680;
-constexpr int kClientHeightPx = 780;
-constexpr int kCardMarginPx = 16;
-constexpr int kCardGapPx = 12;
-constexpr int kCardInnerPaddingPx = 20;
-constexpr wchar_t kRepoUrl[] = L"https://github.com/dabinuss/MicMix";
+
 
 HFONT g_fontBody = nullptr;
 HFONT g_fontSmall = nullptr;
@@ -170,18 +73,40 @@ HFONT g_fontClipInfo = nullptr;
 HFONT g_fontControlLarge = nullptr;
 HFONT g_fontTitle = nullptr;
 HFONT g_fontMono = nullptr;
+HFONT g_fontButton = nullptr;
+HFONT g_fontSection = nullptr;
 HBRUSH g_brushBg = nullptr;
 HBRUSH g_brushCard = nullptr;
+HBRUSH g_brushInput = nullptr;
+HBRUSH g_brushContent = nullptr;
+HFONT g_fontPageTitle = nullptr;
+HFONT g_fontRowTitle = nullptr;
+HFONT g_fontBrand = nullptr;
 
-RECT g_rcSource{};
-RECT g_rcMix{};
-RECT g_rcSession{};
+
+std::vector<RowDef> g_rows;
+std::vector<CardDef> g_cards;
+std::vector<PageControl> g_pageControls;
+int g_page = kPageMix;
+HWND g_miniHwnd = nullptr;
+std::atomic<bool> g_miniMode{false};
+bool g_miniPinned = false;
+int g_miniMusicLit = -1;
+int g_miniMicLit = -1;
+RECT g_rcMiniPanel{};
+RECT g_rcMiniGainText{};
+RECT g_rcMiniMusicMeter{};
+RECT g_rcMiniMicMeter{};
+RECT g_rcMiniHint{};
+std::wstring g_statusTitle;
+std::wstring g_statusSubtitle;
 RECT g_rcHeaderBadge{};
 RECT g_rcMeter{};
 RECT g_rcMicMeter{};
 RECT g_rcMusicClip{};
 RECT g_rcMicClip{};
 RECT g_rcStatus{};
+RECT g_rcThemeSegment{};
 float g_meterVisualDb = -60.0f;
 float g_meterHoldDb = -60.0f;
 float g_micMeterVisualDb = -60.0f;
@@ -203,12 +128,43 @@ uint64_t g_lastMusicClipEvents = std::numeric_limits<uint64_t>::max();
 uint64_t g_lastMicClipEvents = std::numeric_limits<uint64_t>::max();
 std::wstring g_lastStatusText;
 
-int S(int px) {
-    return MulDiv(px, g_dpi, 96);
+int g_miniPosX = kUiPosUnset;
+std::string g_uiLanguage = "auto";
+BackBuffer g_mainBuffer;
+bool g_statusTimerIdle = false;
+constexpr UINT kStatusTimerIdleMs = 500;
+int g_miniPosY = kUiPosUnset;
+bool IsOwnerCheckboxControlId(int id) {
+    return id == IDC_AUTOSTART || id == IDC_FORCE_TX || id == IDC_MIC_INPUT_MUTE || id == IDC_MUTE || id == IDC_UPDATE_CHECK;
 }
 
-bool IsOwnerCheckboxControlId(int id) {
-    return id == IDC_AUTOSTART || id == IDC_FORCE_TX || id == IDC_MIC_INPUT_MUTE || id == IDC_MUTE;
+bool IsThemeSegmentControlId(int id) {
+    return id == IDC_THEME_SYSTEM || id == IDC_THEME_LIGHT || id == IDC_THEME_DARK;
+}
+
+bool IsOwnerPushButtonControlId(int id) {
+    switch (id) {
+    case IDC_SAVE:
+    case IDC_MONITOR:
+    case IDC_RESCAN:
+    case IDC_MUTE_HOTKEY_SET:
+    case IDC_MIC_INPUT_HOTKEY_SET:
+    case IDC_OPEN_MINI:
+    case IDC_STATUS_ACTION:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool IsNavControlId(int id) {
+    return id >= IDC_NAV_FIRST && id <= IDC_NAV_LAST;
+}
+
+UiThemeMode ThemeModeForControlId(int id) {
+    if (id == IDC_THEME_LIGHT) return UiThemeMode::Light;
+    if (id == IDC_THEME_DARK) return UiThemeMode::Dark;
+    return UiThemeMode::System;
 }
 
 bool IsHandCursorControlId(int id) {
@@ -217,8 +173,6 @@ bool IsHandCursorControlId(int id) {
     case IDC_SOURCE:
     case IDC_MIC_DEVICE:
     case IDC_RESCAN:
-    case IDC_START:
-    case IDC_STOP:
     case IDC_SAVE:
     case IDC_MONITOR:
     case IDC_AUTOSTART:
@@ -227,9 +181,26 @@ bool IsHandCursorControlId(int id) {
     case IDC_MUTE:
     case IDC_MUTE_HOTKEY_SET:
     case IDC_MIC_INPUT_HOTKEY_SET:
+    case IDC_THEME_SYSTEM:
+    case IDC_THEME_LIGHT:
+    case IDC_THEME_DARK:
+    case IDC_POWER:
+    case IDC_OPEN_MINI:
+    case IDC_LANGUAGE:
+    case IDC_UPDATE:
+    case IDC_UPDATE_CHECK:
+    case IDC_STATUS_ACTION:
+    case IDC_MINI_FORCE_TX:
+    case IDC_MINI_POWER:
+    case IDC_MINI_SOURCE:
+    case IDC_MINI_MUTE_MUSIC:
+    case IDC_MINI_MUTE_MIC:
+    case IDC_MINI_PIN:
+    case IDC_MINI_EXPAND:
+    case IDC_MINI_CLOSE:
         return true;
     default:
-        return false;
+        return IsNavControlId(id);
     }
 }
 
@@ -249,6 +220,7 @@ bool IsPointOverGainThumb(HWND gainHwnd, const POINT& screenPt) {
 bool GetOwnerCheckboxValue(int id) {
     switch (id) {
     case IDC_AUTOSTART: return g_ownerAutostartChecked;
+    case IDC_UPDATE_CHECK: return g_ownerUpdateCheckChecked;
     case IDC_FORCE_TX: return g_ownerForceTxChecked;
     case IDC_MIC_INPUT_MUTE: return g_ownerMicInputMuteChecked;
     case IDC_MUTE: return g_ownerMuteChecked;
@@ -259,6 +231,7 @@ bool GetOwnerCheckboxValue(int id) {
 void SetOwnerCheckboxValue(int id, bool value) {
     switch (id) {
     case IDC_AUTOSTART: g_ownerAutostartChecked = value; break;
+    case IDC_UPDATE_CHECK: g_ownerUpdateCheckChecked = value; break;
     case IDC_FORCE_TX: g_ownerForceTxChecked = value; break;
     case IDC_MIC_INPUT_MUTE: g_ownerMicInputMuteChecked = value; break;
     case IDC_MUTE: g_ownerMuteChecked = value; break;
@@ -415,36 +388,6 @@ HINSTANCE GetPluginModuleHandle() {
     return mod;
 }
 
-void EnsureUiResources() {
-    if (!g_brushBg) g_brushBg = CreateSolidBrush(g_theme.bg);
-    if (!g_brushCard) g_brushCard = CreateSolidBrush(g_theme.card);
-    if (!g_fontBody) g_fontBody = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontSmall) g_fontSmall = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontHint) g_fontHint = CreateFontW(-S(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontTitle) g_fontTitle = CreateFontW(-S(24), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Semibold");
-    if (!g_fontTiny) g_fontTiny = CreateFontW(-S(10), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontClipInfo) g_fontClipInfo = CreateFontW(-S(10), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontControlLarge) g_fontControlLarge = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    if (!g_fontMono) g_fontMono = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-    EnsureFallbackIcons();
-}
-
-void ReleaseUiResources() {
-    ClearAppIconCache();
-    DestroyIconHandle(g_loopbackFallbackIcon);
-    DestroyIconHandle(g_appFallbackIcon);
-    if (g_fontBody) { DeleteObject(g_fontBody); g_fontBody = nullptr; }
-    if (g_fontSmall) { DeleteObject(g_fontSmall); g_fontSmall = nullptr; }
-    if (g_fontHint) { DeleteObject(g_fontHint); g_fontHint = nullptr; }
-    if (g_fontTiny) { DeleteObject(g_fontTiny); g_fontTiny = nullptr; }
-    if (g_fontClipInfo) { DeleteObject(g_fontClipInfo); g_fontClipInfo = nullptr; }
-    if (g_fontControlLarge) { DeleteObject(g_fontControlLarge); g_fontControlLarge = nullptr; }
-    if (g_fontTitle) { DeleteObject(g_fontTitle); g_fontTitle = nullptr; }
-    if (g_fontMono) { DeleteObject(g_fontMono); g_fontMono = nullptr; }
-    if (g_brushBg) { DeleteObject(g_brushBg); g_brushBg = nullptr; }
-    if (g_brushCard) { DeleteObject(g_brushCard); g_brushCard = nullptr; }
-}
-
 void SetControlFont(HWND hwnd, int id, HFONT font) {
     HWND ctl = GetDlgItem(hwnd, id);
     if (ctl && font) SendMessageW(ctl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -456,7 +399,11 @@ void SetStatusText(HWND hwnd, const std::wstring& text) {
     }
     g_lastStatusText = text;
     if (hwnd && g_rcStatus.right > g_rcStatus.left && g_rcStatus.bottom > g_rcStatus.top) {
-        InvalidateRect(hwnd, &g_rcStatus, FALSE);
+        // Only the Diagnostics page shows this text. Its rectangle overlaps controls of other
+        // pages (e.g. the microphone dropdown), which would otherwise be repainted constantly.
+        if (g_page == kPageDiagnostics) {
+            InvalidateRect(hwnd, &g_rcStatus, FALSE);
+        }
     }
 }
 
@@ -473,7 +420,7 @@ void SetControlEnabled(HWND hwnd, int controlId, bool enabled) {
     InvalidateRect(ctl, nullptr, TRUE);
 }
 
-HeaderStatusBadgeState ResolveHeaderStatusBadgeState(const MicMixSettings& settings, const SourceStatus& status) {
+HeaderStatusBadgeState ResolveHeaderStatusBadgeState(const MicMixSettings& settings, const SourceStatus& status, const TelemetrySnapshot& t) {
     if (status.state == SourceState::Error) {
         return HeaderStatusBadgeState::Error;
     }
@@ -483,28 +430,8 @@ HeaderStatusBadgeState ResolveHeaderStatusBadgeState(const MicMixSettings& setti
     if (settings.musicMuted) {
         return HeaderStatusBadgeState::Muted;
     }
-    return HeaderStatusBadgeState::Active;
-}
-
-struct HeaderBadgeVisual {
-    const wchar_t* label = L"OFF";
-    COLORREF bg = RGB(134, 150, 173);
-    COLORREF border = RGB(102, 118, 141);
-    COLORREF text = RGB(255, 255, 255);
-    COLORREF dot = RGB(246, 249, 255);
-};
-
-HeaderBadgeVisual GetHeaderBadgeVisual(HeaderStatusBadgeState state) {
-    switch (state) {
-    case HeaderStatusBadgeState::Active:
-        return { L"ACTIVE", RGB(21, 171, 88), RGB(9, 133, 63), RGB(255, 255, 255), RGB(224, 255, 234) };
-    case HeaderStatusBadgeState::Muted:
-        return { L"MUTED", RGB(227, 149, 19), RGB(181, 113, 6), RGB(255, 255, 255), RGB(255, 240, 213) };
-    case HeaderStatusBadgeState::Error:
-        return { L"ERROR", RGB(214, 61, 53), RGB(166, 36, 29), RGB(255, 255, 255), RGB(255, 226, 223) };
-    default:
-        return {};
-    }
+    // "Sending" only when TeamSpeak really sends voice packets.
+    return t.transmitting ? HeaderStatusBadgeState::Active : HeaderStatusBadgeState::Waiting;
 }
 
 void UpdateWindowTitleState(HWND hwnd, bool active) {
@@ -516,13 +443,15 @@ void UpdateWindowTitleState(HWND hwnd, bool active) {
     }
     g_windowTitleStateValid = true;
     g_windowTitleActive = active;
-    SetWindowTextW(hwnd, active ? L"MicMix Settings - ACTIVE" : L"MicMix Settings - OFF");
+    const std::wstring title = std::wstring(Tr(Str::WindowTitle)) + L" \x2013 " + Tr(active ? Str::PowerOn : Str::PowerOff);
+    SetWindowTextW(hwnd, title.c_str());
 }
 
-void UpdateHeaderStatusBadgeState(HWND hwnd, const MicMixSettings& settings, const SourceStatus& status) {
-    const HeaderStatusBadgeState nextBadge = ResolveHeaderStatusBadgeState(settings, status);
+void UpdateHeaderStatusBadgeState(HWND hwnd, const MicMixSettings& settings, const SourceStatus& status, const TelemetrySnapshot& t) {
+    const HeaderStatusBadgeState nextBadge = ResolveHeaderStatusBadgeState(settings, status, t);
     if (nextBadge != g_headerStatusBadgeState) {
         g_headerStatusBadgeState = nextBadge;
+        InvalidateRect(GetDlgItem(hwnd, IDC_POWER), nullptr, FALSE);
         if (g_rcHeaderBadge.right > g_rcHeaderBadge.left) {
             InvalidateRect(hwnd, &g_rcHeaderBadge, FALSE);
         } else {
@@ -607,15 +536,15 @@ void UpdateMusicMeter(HWND hwnd) {
     }
 
     if (!meterActive) {
-        SetStaticTextIfChanged(txt, g_lastMusicMeterText, L"No signal");
+        SetStaticTextIfChanged(txt, g_lastMusicMeterText, Tr(Str::NoSignal));
     } else {
-        const wchar_t* grade = L"OK";
+        const wchar_t* grade = Tr(Str::LevelOk);
         if (shownPeakDb > -8.0f) {
-            grade = L"Hot";
+            grade = Tr(Str::LevelHot);
         } else if (shownPeakDb > -16.0f) {
-            grade = L"Warm";
+            grade = Tr(Str::LevelWarm);
         } else if (shownPeakDb < -35.0f) {
-            grade = L"Quiet";
+            grade = Tr(Str::LevelQuiet);
         }
         wchar_t meter[96];
         swprintf_s(meter, L"%.1f dBFS  |  %s", shownPeakDb, grade);
@@ -633,7 +562,9 @@ void UpdateMusicMeter(HWND hwnd) {
     g_lastMusicMeterHoldPx = holdPx;
     g_lastMusicMeterActive = meterActive;
     if (meterChanged) {
-        InvalidateRect(hwnd, &g_rcMeter, FALSE);
+        if (g_page == kPageMix) {
+            InvalidateRect(hwnd, &g_rcMeter, FALSE);
+        }
     }
 
     const int clipLitSegments = ClipLitSegmentsFromDb(shownPeakDb);
@@ -643,7 +574,9 @@ void UpdateMusicMeter(HWND hwnd) {
     g_lastMusicClipLitSegments = clipLitSegments;
     g_lastMusicClipRecent = t.sourceClipRecent;
     if (clipChanged) {
-        InvalidateRect(hwnd, &g_rcMusicClip, FALSE);
+        if (g_page == kPageMix) {
+            InvalidateRect(hwnd, &g_rcMusicClip, FALSE);
+        }
     }
 }
 
@@ -671,15 +604,15 @@ void UpdateMicMeter(HWND hwnd) {
     }
 
     if (t.micRmsDbfs <= -119.0f) {
-        SetStaticTextIfChanged(txt, g_lastMicMeterText, L"No signal");
+        SetStaticTextIfChanged(txt, g_lastMicMeterText, Tr(Str::NoSignal));
     } else {
-        const wchar_t* grade = L"OK";
+        const wchar_t* grade = Tr(Str::LevelOk);
         if (t.micPeakDbfs > -8.0f) {
-            grade = L"Hot";
+            grade = Tr(Str::LevelHot);
         } else if (t.micPeakDbfs > -16.0f) {
-            grade = L"Warm";
+            grade = Tr(Str::LevelWarm);
         } else if (t.micPeakDbfs < -35.0f) {
-            grade = L"Quiet";
+            grade = Tr(Str::LevelQuiet);
         }
         wchar_t meter[96];
         swprintf_s(meter, L"%.1f dBFS  |  %s", t.micRmsDbfs, grade);
@@ -698,7 +631,9 @@ void UpdateMicMeter(HWND hwnd) {
     g_lastMicMeterHoldPx = holdPx;
     g_lastMicMeterActive = meterActive;
     if (meterChanged) {
-        InvalidateRect(hwnd, &g_rcMicMeter, FALSE);
+        if (g_page == kPageMix) {
+            InvalidateRect(hwnd, &g_rcMicMeter, FALSE);
+        }
     }
 
     const int clipLitSegments = ClipLitSegmentsFromDb(t.micPeakDbfs);
@@ -708,7 +643,9 @@ void UpdateMicMeter(HWND hwnd) {
     g_lastMicClipLitSegments = clipLitSegments;
     g_lastMicClipRecent = t.micClipRecent;
     if (clipChanged) {
-        InvalidateRect(hwnd, &g_rcMicClip, FALSE);
+        if (g_page == kPageMix) {
+            InvalidateRect(hwnd, &g_rcMicClip, FALSE);
+        }
     }
 }
 
@@ -718,7 +655,13 @@ void UpdateMonitorButton(HWND hwnd) {
         return;
     }
     const bool enabled = MicMixApp::Instance().IsMonitorEnabled();
-    SetWindowTextW(btn, enabled ? L"Monitor Mix: On" : L"Monitor Mix: Off");
+    const wchar_t* next = Tr(enabled ? Str::MonitorOn : Str::MonitorOff);
+    wchar_t current[64]{};
+    GetWindowTextW(btn, current, static_cast<int>(std::size(current)));
+    if (wcscmp(current, next) != 0) {
+        SetWindowTextW(btn, next);
+        InvalidateRect(btn, nullptr, FALSE);
+    }
 }
 
 void UpdateGainLabel(HWND hwnd) {
@@ -784,12 +727,12 @@ std::wstring VkToText(UINT vk) {
 
 std::wstring FormatHotkeyText(UINT mods, UINT vk) {
     if (vk == 0) {
-        return L"Not set";
+        return Tr(Str::HotkeyNotSet);
     }
     std::wstring out;
-    if ((mods & MOD_CONTROL) != 0) out += L"Ctrl + ";
+    if ((mods & MOD_CONTROL) != 0) out += std::wstring(Tr(Str::KeyCtrl)) + L" + ";
     if ((mods & MOD_ALT) != 0) out += L"Alt + ";
-    if ((mods & MOD_SHIFT) != 0) out += L"Shift + ";
+    if ((mods & MOD_SHIFT) != 0) out += std::wstring(Tr(Str::KeyShift)) + L" + ";
     if ((mods & MOD_WIN) != 0) out += L"Win + ";
     out += VkToText(vk);
     return out;
@@ -811,7 +754,7 @@ void UpdateMuteHotkeyLabel(HWND hwnd) {
     if (!label) {
         return;
     }
-    const std::wstring text = L"Current: " + FormatHotkeyText(g_muteHotkeyModifiers, g_muteHotkeyVk);
+    const std::wstring text = std::wstring(Tr(Str::HotkeyCurrentPrefix)) + FormatHotkeyText(g_muteHotkeyModifiers, g_muteHotkeyVk);
     SetWindowTextW(label, text.c_str());
 }
 
@@ -823,7 +766,7 @@ void UpdateMicInputMuteHotkeyLabel(HWND hwnd) {
     if (!label) {
         return;
     }
-    const std::wstring text = L"Current: " + FormatHotkeyText(g_micInputMuteHotkeyModifiers, g_micInputMuteHotkeyVk);
+    const std::wstring text = std::wstring(Tr(Str::HotkeyCurrentPrefix)) + FormatHotkeyText(g_micInputMuteHotkeyModifiers, g_micInputMuteHotkeyVk);
     SetWindowTextW(label, text.c_str());
 }
 
@@ -842,8 +785,10 @@ void BeginHotkeyCapture(HWND hwnd, HotkeyCaptureTarget target) {
         labelId = IDC_MIC_INPUT_HOTKEY_TEXT;
     }
     if (labelId != 0) {
-        SetWindowTextW(GetDlgItem(hwnd, labelId), L"Current: Press key... (Esc=Cancel, Del=Clear)");
+        SetWindowTextW(GetDlgItem(hwnd, labelId), Tr(Str::HotkeyPress));
     }
+    InvalidateRect(GetDlgItem(hwnd, IDC_MUTE_HOTKEY_SET), nullptr, FALSE);
+    InvalidateRect(GetDlgItem(hwnd, IDC_MIC_INPUT_HOTKEY_SET), nullptr, FALSE);
     SetFocus(hwnd);
 }
 
@@ -914,7 +859,7 @@ void RequestSourceRefresh(HWND hwnd, bool reloadSettings) {
     if (refreshBtn) {
         EnableWindow(refreshBtn, FALSE);
     }
-    SetStatusText(hwnd, L"Refreshing source list...");
+    SetStatusText(hwnd, Tr(Str::RefreshingSources));
 
     if (g_sourceRefreshInFlight.exchange(true, std::memory_order_acq_rel)) {
         g_sourceRefreshPending.store(true, std::memory_order_release);
@@ -928,7 +873,7 @@ void RequestSourceRefresh(HWND hwnd, bool reloadSettings) {
         if (refreshBtn) {
             EnableWindow(refreshBtn, TRUE);
         }
-        SetStatusText(hwnd, L"Refresh failed to start");
+        SetStatusText(hwnd, Tr(Str::RefreshFailed));
     }
 }
 
@@ -957,15 +902,15 @@ void PopulateCombos(HWND hwnd) {
     HWND source = GetDlgItem(hwnd, IDC_SOURCE);
     SendMessageW(source, CB_RESETCONTENT, 0, 0);
 
-    addStaticItem(source, L"Audio Channels:", kSourceItemHeader);
+    addStaticItem(source, Tr(Str::SourceHeaderChannels), kSourceItemHeader);
     if (g_loopbacks.empty()) {
-        addStaticItem(source, L"  (no audio channels found)", kSourceItemPlaceholder);
+        addStaticItem(source, (std::wstring(L"  ") + Tr(Str::SourceNoChannels)).c_str(), kSourceItemPlaceholder);
     } else {
         for (const auto& d : g_loopbacks) {
             std::wstring label = L"  ";
             label += Utf8ToWide(d.name);
             if (d.isDefault) {
-                label += L" (Default)";
+                label += Tr(Str::DefaultSuffix);
             }
             SourceChoice choice{};
             choice.type = SourceChoiceType::Loopback;
@@ -975,9 +920,9 @@ void PopulateCombos(HWND hwnd) {
     }
 
     addStaticItem(source, L"------------------------------", kSourceItemDivider);
-    addStaticItem(source, L"Running Apps:", kSourceItemHeader);
+    addStaticItem(source, Tr(Str::SourceHeaderApps), kSourceItemHeader);
     if (g_apps.empty()) {
-        addStaticItem(source, L"  (no running app found)", kSourceItemPlaceholder);
+        addStaticItem(source, (std::wstring(L"  ") + Tr(Str::SourceNoApps)).c_str(), kSourceItemPlaceholder);
     } else {
         for (const auto& p : g_apps) {
             std::wstring label = L"  ";
@@ -1000,7 +945,7 @@ void PopulateCombos(HWND hwnd) {
         for (const auto& d : g_captureDevices) {
             std::wstring label = Utf8ToWide(d.name);
             if (d.isDefault) {
-                label += L" (Default)";
+                label += Tr(Str::DefaultSuffix);
             }
             SendMessageW(mic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
@@ -1088,6 +1033,8 @@ void LoadSettings(HWND hwnd) {
     SetOwnerCheckboxValue(IDC_MIC_INPUT_MUTE, s.micInputMuted);
     SetOwnerCheckboxValue(IDC_MUTE, s.musicMuted);
     SetOwnerCheckboxValue(IDC_AUTOSTART, s.autostartEnabled);
+    SetOwnerCheckboxValue(IDC_UPDATE_CHECK, s.uiUpdateCheck);
+    InvalidateRect(GetDlgItem(hwnd, IDC_UPDATE_CHECK), nullptr, TRUE);
     InvalidateRect(GetDlgItem(hwnd, IDC_FORCE_TX), nullptr, TRUE);
     InvalidateRect(GetDlgItem(hwnd, IDC_MIC_INPUT_MUTE), nullptr, TRUE);
     InvalidateRect(GetDlgItem(hwnd, IDC_MUTE), nullptr, TRUE);
@@ -1098,6 +1045,11 @@ void LoadSettings(HWND hwnd) {
     g_micInputMuteHotkeyVk = static_cast<UINT>(std::max(0, s.micInputMuteHotkeyVk));
     UpdateGainLabel(hwnd);
     UpdateHotkeyLabels(hwnd);
+    if (s.uiThemeMode != g_themeMode) {
+        g_themeMode = s.uiThemeMode;
+        ApplyTheme(hwnd);
+    }
+    SyncMiniFromMain();
     g_loadingUi = false;
 }
 
@@ -1130,27 +1082,35 @@ MicMixSettings CollectSettings(HWND hwnd) {
     s.micInputMuted = GetOwnerCheckboxValue(IDC_MIC_INPUT_MUTE);
     s.musicMuted = GetOwnerCheckboxValue(IDC_MUTE);
     s.autostartEnabled = GetOwnerCheckboxValue(IDC_AUTOSTART);
+    s.uiUpdateCheck = GetOwnerCheckboxValue(IDC_UPDATE_CHECK);
     s.muteHotkeyModifiers = static_cast<int>(g_muteHotkeyModifiers);
     s.muteHotkeyVk = static_cast<int>(g_muteHotkeyVk);
     s.micInputMuteHotkeyModifiers = static_cast<int>(g_micInputMuteHotkeyModifiers);
     s.micInputMuteHotkeyVk = static_cast<int>(g_micInputMuteHotkeyVk);
+    s.uiThemeMode = g_themeMode;
+    s.uiLastOpenTab = g_page;
+    s.uiMiniMode = g_miniMode.load(std::memory_order_acquire);
+    s.uiMiniPinned = g_miniPinned;
+    s.uiMiniX = g_miniPosX;
+    s.uiMiniY = g_miniPosY;
+    s.uiLanguage = g_uiLanguage;
     return s;
 }
 
-void UpdateStatus(HWND hwnd, bool includeDetails = true) {
+void UpdateStatus(HWND hwnd, bool includeDetails) {
     auto& app = MicMixApp::Instance();
     const TelemetrySnapshot t = app.GetTelemetry();
     g_lastTelemetry = t;
 
     if (t.sourceClipEvents != g_lastMusicClipEvents) {
         wchar_t clipMusic[64]{};
-        swprintf_s(clipMusic, L"CLIP Events: %llu", static_cast<unsigned long long>(t.sourceClipEvents));
+        swprintf_s(clipMusic, Tr(Str::ClipEvents), static_cast<unsigned long long>(t.sourceClipEvents));
         SetWindowTextW(GetDlgItem(hwnd, IDC_MUSIC_CLIP_EVENTS), clipMusic);
         g_lastMusicClipEvents = t.sourceClipEvents;
     }
     if (t.micClipEvents != g_lastMicClipEvents) {
         wchar_t clipMic[64]{};
-        swprintf_s(clipMic, L"CLIP Events: %llu", static_cast<unsigned long long>(t.micClipEvents));
+        swprintf_s(clipMic, Tr(Str::ClipEvents), static_cast<unsigned long long>(t.micClipEvents));
         SetWindowTextW(GetDlgItem(hwnd, IDC_MIC_CLIP_EVENTS), clipMic);
         g_lastMicClipEvents = t.micClipEvents;
     }
@@ -1158,6 +1118,7 @@ void UpdateStatus(HWND hwnd, bool includeDetails = true) {
     UpdateMusicMeter(hwnd);
     UpdateMicMeter(hwnd);
     if (!includeDetails) {
+        RefreshMini(false);
         return;
     }
 
@@ -1166,7 +1127,8 @@ void UpdateStatus(HWND hwnd, bool includeDetails = true) {
     const bool sourceUp = IsSourceStateActive(st.state);
     SetControlEnabled(hwnd, IDC_MIC_INPUT_MUTE, sourceUp);
     SetControlEnabled(hwnd, IDC_MUTE, sourceUp);
-    UpdateHeaderStatusBadgeState(hwnd, s, st);
+    UpdateHeaderStatusBadgeState(hwnd, s, st, t);
+    UpdateStatusCardText(hwnd, s, st, t);
     if (GetOwnerCheckboxValue(IDC_MUTE) != s.musicMuted) {
         SetOwnerCheckboxValue(IDC_MUTE, s.musicMuted);
         InvalidateRect(GetDlgItem(hwnd, IDC_MUTE), nullptr, TRUE);
@@ -1194,6 +1156,7 @@ void UpdateStatus(HWND hwnd, bool includeDetails = true) {
         "  tag.micmix_active=" + std::to_string(t.musicActive ? 1 : 0);
     SetStatusText(hwnd, Utf8ToWide(line1 + "\r\n" + line2));
     UpdateMonitorButton(hwnd);
+    RefreshMini(false);
 }
 
 void FlushDebouncedSettingsSave(HWND hwnd) {
@@ -1208,7 +1171,7 @@ void FlushDebouncedSettingsSave(HWND hwnd) {
     MicMixApp::Instance().ApplySettings(s, false, true);
 }
 
-void ApplyLiveSettings(HWND hwnd, bool restartSource, bool saveImmediately = true) {
+void ApplyLiveSettings(HWND hwnd, bool restartSource, bool saveImmediately) {
     if (g_loadingUi) return;
     auto s = CollectSettings(hwnd);
     if (saveImmediately) {
@@ -1228,35 +1191,50 @@ void ApplyControlTheme(HWND hwnd) {
         wchar_t className[32]{};
         GetClassNameW(child, className, static_cast<int>(std::size(className)));
         if (_wcsicmp(className, WC_COMBOBOXW) == 0) {
-            // Use modern native common-control rendering while staying in Win32.
-            // This is a low-risk visual refresh without changing control behavior.
-            SetWindowTheme(child, L"Explorer", nullptr);
+            // "DarkMode_CFD" gives the combobox frame and drop arrow a dark rendering on
+            // Windows 10 1809+; older systems silently fall back to the classic look.
+            SetWindowTheme(child, g_theme.dark ? L"DarkMode_CFD" : L"Explorer", nullptr);
+            COMBOBOXINFO cbi{};
+            cbi.cbSize = sizeof(cbi);
+            if (GetComboBoxInfo(child, &cbi) != FALSE && cbi.hwndList) {
+                SetWindowTheme(cbi.hwndList, g_theme.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+            }
         }
         if (_wcsicmp(className, TRACKBAR_CLASSW) == 0) {
             // Keep custom slider visuals without native focus frame around the control.
             SetWindowTheme(child, L"", L"");
         }
         if (_wcsicmp(className, WC_BUTTONW) == 0) {
-            const LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
-            const LONG_PTR type = (style & BS_TYPEMASK);
-            if (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON ||
-                type == BS_CHECKBOX || type == BS_AUTOCHECKBOX) {
-                SetWindowLongPtrW(child, GWL_STYLE, style | BS_FLAT);
-            }
-            const int childId = static_cast<int>(GetDlgCtrlID(child));
-            const bool ownerCheckbox = (type == BS_OWNERDRAW) && IsOwnerCheckboxControlId(childId);
-            if (type == BS_CHECKBOX || type == BS_AUTOCHECKBOX) {
-                // Force classic checkbox glyph rendering for a clear thin dark/light border.
-                SetWindowTheme(child, L"", L"");
-            } else if (ownerCheckbox) {
-                // Owner-drawn checkboxes should not get themed focus/hot borders.
-                SetWindowTheme(child, L"", L"");
-            } else {
-                SetWindowTheme(child, L"Explorer", nullptr);
-            }
+            // Every button is owner-drawn; strip visual styles so no themed hot/focus frame leaks through.
+            SetWindowTheme(child, L"", L"");
         }
         return TRUE;
     }, 0);
+}
+
+void ApplyTheme(HWND hwnd) {
+    SelectThemePalette(g_themeMode);
+    if (!hwnd) {
+        return;
+    }
+    ApplyWindowFrameTheme(hwnd);
+    ApplyControlTheme(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+    if (g_miniHwnd) {
+        ApplyWindowFrameTheme(g_miniHwnd);
+        ApplyControlTheme(g_miniHwnd);
+        RedrawWindow(g_miniHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
+
+void SetThemeMode(HWND hwnd, UiThemeMode mode) {
+    if (mode == g_themeMode) {
+        return;
+    }
+    g_themeMode = mode;
+    ApplyTheme(hwnd);
+    ApplyLiveSettings(hwnd, false);
 }
 
 void ApplyFonts(HWND hwnd) {
@@ -1264,528 +1242,643 @@ void ApplyFonts(HWND hwnd) {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontBody), TRUE);
         return TRUE;
     }, 0);
-    SetControlFont(hwnd, IDC_TITLE, g_fontTitle);
-    SetControlFont(hwnd, IDC_SUBTITLE, g_fontHint ? g_fontHint : g_fontSmall);
-    SetControlFont(hwnd, IDC_VERSION, g_fontSmall);
-    SetControlFont(hwnd, IDC_REPO_LINK, g_fontSmall);
-    SetControlFont(hwnd, IDC_METER_TEXT, g_fontSmall);
-    SetControlFont(hwnd, IDC_MIC_METER_TEXT, g_fontSmall);
-    SetControlFont(hwnd, IDC_MUSIC_CLIP_EVENTS, g_fontClipInfo ? g_fontClipInfo : (g_fontHint ? g_fontHint : g_fontSmall));
-    SetControlFont(hwnd, IDC_MIC_CLIP_EVENTS, g_fontClipInfo ? g_fontClipInfo : (g_fontHint ? g_fontHint : g_fontSmall));
-    SetControlFont(hwnd, IDC_AUTOSTART, g_fontControlLarge ? g_fontControlLarge : g_fontBody);
-    SetControlFont(hwnd, IDC_FORCE_TX, g_fontControlLarge ? g_fontControlLarge : g_fontBody);
-    SetControlFont(hwnd, IDC_MIC_INPUT_MUTE, g_fontControlLarge ? g_fontControlLarge : g_fontBody);
-    SetControlFont(hwnd, IDC_MUTE, g_fontControlLarge ? g_fontControlLarge : g_fontBody);
-    SetControlFont(hwnd, IDC_MONITOR_HINT, g_fontHint ? g_fontHint : g_fontSmall);
-    SetControlFont(hwnd, IDC_MIC_METER_HINT, g_fontHint ? g_fontHint : g_fontSmall);
-    SetControlFont(hwnd, IDC_GAIN_HINT, g_fontHint ? g_fontHint : g_fontSmall);
-    SetControlFont(hwnd, IDC_FORCE_TX_HINT, g_fontHint ? g_fontHint : g_fontSmall);
+    HFONT smallFont = g_fontSmall ? g_fontSmall : g_fontBody;
+    SetControlFont(hwnd, IDC_VERSION, smallFont);
+    SetControlFont(hwnd, IDC_REPO_LINK, smallFont);
+    SetControlFont(hwnd, IDC_METER_TEXT, smallFont);
+    SetControlFont(hwnd, IDC_MIC_METER_TEXT, smallFont);
+    SetControlFont(hwnd, IDC_MUSIC_CLIP_EVENTS, g_fontClipInfo ? g_fontClipInfo : smallFont);
+    SetControlFont(hwnd, IDC_MIC_CLIP_EVENTS, g_fontClipInfo ? g_fontClipInfo : smallFont);
+    SetControlFont(hwnd, IDC_MUTE_HOTKEY_TEXT, smallFont);
+    SetControlFont(hwnd, IDC_MIC_INPUT_HOTKEY_TEXT, smallFont);
 }
 
-void ComputeLayout() {
-    const int left = S(kCardMarginPx);
-    const int right = S(kClientWidthPx - kCardMarginPx);
-    const int gap = S(kCardGapPx);
-    g_rcSession = { left, S(82), right, S(210) };
-    g_rcSource = { left, g_rcSession.bottom + gap, right, S(342) };
-    g_rcMix = { left, g_rcSource.bottom + gap, right, S(kClientHeightPx - kCardMarginPx) };
-}
-
-void DrawCard(HDC hdc, const RECT& rc) {
-    FillRect(hdc, &rc, g_brushCard);
-    HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-    Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
-}
-
-void FillSolidRect(HDC hdc, const RECT& rc, COLORREF color) {
-    HBRUSH b = CreateSolidBrush(color);
-    FillRect(hdc, &rc, b);
-    DeleteObject(b);
-}
-
-void DrawHeaderStatusBadge(HDC hdc) {
-    if (g_rcHeaderBadge.right <= g_rcHeaderBadge.left || g_rcHeaderBadge.bottom <= g_rcHeaderBadge.top) {
-        return;
-    }
-    const HeaderBadgeVisual visual = GetHeaderBadgeVisual(g_headerStatusBadgeState);
-    HPEN pen = CreatePen(PS_SOLID, 1, visual.border);
-    HBRUSH brush = CreateSolidBrush(visual.bg);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, brush);
-    RoundRect(hdc, g_rcHeaderBadge.left, g_rcHeaderBadge.top, g_rcHeaderBadge.right, g_rcHeaderBadge.bottom, S(10), S(10));
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(brush);
-    DeleteObject(pen);
-
-    const int dotSize = S(6);
-    const int dotInsetX = S(8);
-    const int dotY = g_rcHeaderBadge.top + ((g_rcHeaderBadge.bottom - g_rcHeaderBadge.top - dotSize) / 2);
-    RECT dotRc{
-        g_rcHeaderBadge.left + dotInsetX,
-        dotY,
-        g_rcHeaderBadge.left + dotInsetX + dotSize,
-        dotY + dotSize
-    };
-    HPEN dotPen = CreatePen(PS_SOLID, 1, visual.dot);
-    HBRUSH dotBrush = CreateSolidBrush(visual.dot);
-    HGDIOBJ oldDotPen = SelectObject(hdc, dotPen);
-    HGDIOBJ oldDotBrush = SelectObject(hdc, dotBrush);
-    Ellipse(hdc, dotRc.left, dotRc.top, dotRc.right, dotRc.bottom);
-    SelectObject(hdc, oldDotBrush);
-    SelectObject(hdc, oldDotPen);
-    DeleteObject(dotBrush);
-    DeleteObject(dotPen);
-
-    RECT textRc = g_rcHeaderBadge;
-    textRc.left += S(12);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, visual.text);
-    SelectObject(hdc, g_fontSmall ? g_fontSmall : g_fontBody);
-    DrawTextW(hdc, visual.label, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-}
-
-void DrawLevelMeter(HDC hdc, const RECT& meterRect, bool active, float visualDb, float holdDb) {
-    if (meterRect.right <= meterRect.left || meterRect.bottom <= meterRect.top) {
-        return;
-    }
-    const int targetWidth = static_cast<int>(meterRect.right - meterRect.left);
-    const int targetHeight = static_cast<int>(meterRect.bottom - meterRect.top);
-    if (targetWidth <= 2 || targetHeight <= 2) {
-        return;
-    }
-
-    HDC drawDc = hdc;
-    HDC memDc = CreateCompatibleDC(hdc);
-    HBITMAP memBmp = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    bool buffered = false;
-    if (memDc) {
-        memBmp = CreateCompatibleBitmap(hdc, targetWidth, targetHeight);
-        if (memBmp) {
-            oldBmp = SelectObject(memDc, memBmp);
-            drawDc = memDc;
-            buffered = true;
-        } else {
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-    }
-
-    RECT rc = buffered ? RECT{ 0, 0, targetWidth, targetHeight } : meterRect;
-    const int left = static_cast<int>(rc.left);
-    const int right = static_cast<int>(rc.right);
-    const int width = right - left;
-    const int height = static_cast<int>(rc.bottom - rc.top);
-    if (width <= 2 || height <= 2) {
-        if (buffered) {
-            SelectObject(memDc, oldBmp);
-            DeleteObject(memBmp);
-            DeleteDC(memDc);
-        }
-        return;
-    }
-
-    constexpr float kYellowStartDb = -24.0f;
-    constexpr float kRedStartDb = -12.0f;
-    const int scaleBandH = std::clamp(S(10), 7, std::max(7, height - S(8)));
-    RECT scaleRc = rc;
-    scaleRc.bottom = std::min(rc.bottom, rc.top + scaleBandH);
-    RECT barRc = rc;
-    barRc.top = std::min(rc.bottom - 1, scaleRc.bottom);
-
-    FillSolidRect(drawDc, scaleRc, RGB(244, 247, 252));
-    FillSolidRect(drawDc, barRc, RGB(235, 240, 246));
-
-    const std::array<int, 7> tickDb = { -60, -36, -24, -18, -12, -6, 0 };
-    SetBkMode(drawDc, TRANSPARENT);
-    SetTextColor(drawDc, RGB(96, 107, 122));
-    HGDIOBJ oldFont = SelectObject(drawDc, g_fontTiny ? g_fontTiny : (g_fontHint ? g_fontHint : g_fontSmall));
-    for (size_t i = 0; i < tickDb.size(); ++i) {
-        const int db = tickDb[i];
-        int x = left + MeterDbToPixels(static_cast<float>(db), width);
-        x = std::clamp(x, left, right - 1);
-
-        const COLORREF guideColor = (db == -24)
-            ? RGB(198, 176, 104)
-            : (db == -12 || db == 0)
-                ? RGB(198, 130, 124)
-                : RGB(206, 214, 225);
-        HPEN guidePen = CreatePen(PS_SOLID, 1, guideColor);
-        HGDIOBJ oldGuidePen = SelectObject(drawDc, guidePen);
-        MoveToEx(drawDc, x, barRc.top, nullptr);
-        LineTo(drawDc, x, barRc.bottom);
-        SelectObject(drawDc, oldGuidePen);
-        DeleteObject(guidePen);
-
-        RECT tickRc{ x, scaleRc.bottom - S(3), x + 1, scaleRc.bottom };
-        FillSolidRect(drawDc, tickRc, RGB(162, 171, 184));
-
-        wchar_t label[8]{};
-        swprintf_s(label, L"%d", db);
-        SIZE textSize{};
-        if (GetTextExtentPoint32W(drawDc, label, lstrlenW(label), &textSize) != 0) {
-            int textLeft = x - (textSize.cx / 2);
-            if (i == 0) {
-                textLeft = left + S(2);
-            } else if (i == (tickDb.size() - 1)) {
-                textLeft = right - textSize.cx - S(2);
-            } else {
-                const int labelMinX = left + S(2);
-                const int labelMaxX = right - static_cast<int>(textSize.cx) - S(2);
-                textLeft = std::clamp(textLeft, labelMinX, labelMaxX);
-            }
-            TextOutW(drawDc, textLeft, scaleRc.top, label, lstrlenW(label));
-        }
-    }
-    SelectObject(drawDc, oldFont);
-
-    const int barWidth = std::max(1, static_cast<int>(barRc.right - barRc.left));
-    const int levelPx = std::clamp(MeterDbToPixels(visualDb, width), 0, width);
-    const int holdPx = std::clamp(MeterDbToPixels(holdDb, width), 0, width - 1);
-    const int greenEnd = std::clamp(MeterDbToPixels(kYellowStartDb, barWidth), 0, barWidth);
-    const int yellowEnd = std::clamp(MeterDbToPixels(kRedStartDb, barWidth), 0, barWidth);
-
-    if (active && levelPx > 0) {
-        RECT seg = barRc;
-        seg.right = barRc.left + std::min(levelPx, greenEnd);
-        if (seg.right > seg.left) FillSolidRect(drawDc, seg, RGB(54, 181, 78));
-
-        if (levelPx > greenEnd) {
-            seg.left = barRc.left + greenEnd;
-            seg.right = barRc.left + std::min(levelPx, yellowEnd);
-            if (seg.right > seg.left) FillSolidRect(drawDc, seg, RGB(232, 191, 58));
-        }
-        if (levelPx > yellowEnd) {
-            seg.left = barRc.left + yellowEnd;
-            seg.right = barRc.left + levelPx;
-            if (seg.right > seg.left) FillSolidRect(drawDc, seg, RGB(214, 75, 63));
-        }
-
-        HPEN holdPen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-        HGDIOBJ oldPen = SelectObject(drawDc, holdPen);
-        MoveToEx(drawDc, barRc.left + holdPx, barRc.top, nullptr);
-        LineTo(drawDc, barRc.left + holdPx, barRc.bottom);
-        SelectObject(drawDc, oldPen);
-        DeleteObject(holdPen);
-    }
-
-    HPEN border = CreatePen(PS_SOLID, 1, RGB(184, 193, 207));
-    HGDIOBJ oldPen = SelectObject(drawDc, border);
-    HGDIOBJ oldBrush = SelectObject(drawDc, GetStockObject(HOLLOW_BRUSH));
-    Rectangle(drawDc, rc.left, rc.top, rc.right, rc.bottom);
-    SelectObject(drawDc, oldBrush);
-    SelectObject(drawDc, oldPen);
-    DeleteObject(border);
-
-    if (buffered) {
-        BitBlt(
-            hdc,
-            meterRect.left,
-            meterRect.top,
-            targetWidth,
-            targetHeight,
-            memDc,
-            0,
-            0,
-            SRCCOPY);
-        SelectObject(memDc, oldBmp);
-        DeleteObject(memBmp);
-        DeleteDC(memDc);
-    }
-}
-
-void EndHotkeyCapture(HWND hwnd, bool refreshLabels = true) {
+void EndHotkeyCapture(HWND hwnd, bool refreshLabels) {
     g_hotkeyCaptureTarget = HotkeyCaptureTarget::None;
     MicMixApp::Instance().SetGlobalHotkeyCaptureBlocked(false);
+    if (hwnd) {
+        InvalidateRect(GetDlgItem(hwnd, IDC_MUTE_HOTKEY_SET), nullptr, FALSE);
+        InvalidateRect(GetDlgItem(hwnd, IDC_MIC_INPUT_HOTKEY_SET), nullptr, FALSE);
+    }
     if (refreshLabels) {
         UpdateHotkeyLabels(hwnd);
     }
 }
 
-LRESULT DrawGainSliderCustom(const NMCUSTOMDRAW* cd) {
-    if (!cd) {
-        return CDRF_DODEFAULT;
-    }
-    if (cd->dwDrawStage == CDDS_PREPAINT) {
-        return CDRF_NOTIFYITEMDRAW;
-    }
-    if (cd->dwDrawStage != CDDS_ITEMPREPAINT) {
-        return CDRF_DODEFAULT;
-    }
+// ---------------------------------------------------------------------------------------
+// Main window (sidebar layout)
+// ---------------------------------------------------------------------------------------
 
-    const DWORD item = static_cast<DWORD>(cd->dwItemSpec);
-    const RECT rc = cd->rc;
-    if (item == TBCD_CHANNEL) {
-        RECT line = rc;
-        const int centerY = (rc.top + rc.bottom) / 2;
-        line.top = centerY;
-        line.bottom = centerY + 1;
-        FillSolidRect(cd->hdc, line, RGB(204, 212, 223));
-        return CDRF_SKIPDEFAULT;
-    }
-    if (item == TBCD_THUMB) {
-        RECT thumb = rc;
-        FillSolidRect(cd->hdc, thumb, RGB(245, 248, 252));
-        const COLORREF borderColor = GetSysColor(COLOR_BTNSHADOW);
-        HPEN border = CreatePen(PS_SOLID, 1, borderColor);
-        HGDIOBJ oldPen = SelectObject(cd->hdc, border);
-        HGDIOBJ oldBrush = SelectObject(cd->hdc, GetStockObject(HOLLOW_BRUSH));
-        Rectangle(cd->hdc, thumb.left, thumb.top, thumb.right, thumb.bottom);
-        SelectObject(cd->hdc, oldBrush);
-        SelectObject(cd->hdc, oldPen);
-        DeleteObject(border);
-        return CDRF_SKIPDEFAULT;
-    }
-    return CDRF_DODEFAULT;
-}
-
-void DrawClipStrip(HDC hdc, const RECT& rcStrip, float dangerUnit, bool clipRecent) {
-    if (rcStrip.right <= rcStrip.left || rcStrip.bottom <= rcStrip.top) {
-        return;
-    }
-    const int targetWidth = static_cast<int>(rcStrip.right - rcStrip.left);
-    const int targetHeight = static_cast<int>(rcStrip.bottom - rcStrip.top);
-    if (targetWidth <= 2 || targetHeight <= 2) {
-        return;
-    }
-
-    HDC drawDc = hdc;
-    HDC memDc = CreateCompatibleDC(hdc);
-    HBITMAP memBmp = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    bool buffered = false;
-    if (memDc) {
-        memBmp = CreateCompatibleBitmap(hdc, targetWidth, targetHeight);
-        if (memBmp) {
-            oldBmp = SelectObject(memDc, memBmp);
-            drawDc = memDc;
-            buffered = true;
-        } else {
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-    }
-
-    RECT rc = buffered ? RECT{ 0, 0, targetWidth, targetHeight } : rcStrip;
-    FillSolidRect(drawDc, rc, RGB(246, 249, 252));
-
-    const int width = rc.right - rc.left;
-    constexpr int kSegments = 18;
-    const int segGap = std::max(1, S(1));
-    const int litSegments = std::clamp(static_cast<int>(std::floor(dangerUnit * static_cast<float>(kSegments) + 0.5f)), 0, kSegments);
-    const COLORREF offColor = RGB(218, 225, 235);
-    const COLORREF clipColor = clipRecent ? RGB(226, 63, 51) : RGB(196, 72, 64);
-
-    for (int i = 0; i < kSegments; ++i) {
-        const int segLeft = rc.left + ((i * width) / kSegments);
-        const int segRightFull = rc.left + (((i + 1) * width) / kSegments);
-        int segRight = segRightFull;
-        if (i < (kSegments - 1)) {
-            segRight = std::max(segLeft + 1, segRightFull - segGap);
-        }
-        RECT seg{ segLeft, rc.top + S(2), segRight, rc.bottom - S(2) };
-        float t = static_cast<float>(i) / static_cast<float>(kSegments - 1);
-        COLORREF onColor = RGB(
-            static_cast<BYTE>(84 + (154.0f * t)),
-            static_cast<BYTE>(176 - (126.0f * t)),
-            static_cast<BYTE>(86 - (40.0f * t)));
-        COLORREF color = (i < litSegments) ? onColor : offColor;
-        FillSolidRect(drawDc, seg, color);
-    }
-
-    HPEN border = CreatePen(PS_SOLID, 1, clipRecent ? RGB(208, 72, 60) : RGB(188, 197, 210));
-    HGDIOBJ oldPen = SelectObject(drawDc, border);
-    HGDIOBJ oldBrush = SelectObject(drawDc, GetStockObject(HOLLOW_BRUSH));
-    Rectangle(drawDc, rc.left, rc.top, rc.right, rc.bottom);
-    SelectObject(drawDc, oldBrush);
-    SelectObject(drawDc, oldPen);
-    DeleteObject(border);
-
-    SetBkMode(drawDc, TRANSPARENT);
-    SetTextColor(drawDc, clipRecent ? RGB(132, 24, 24) : RGB(112, 120, 132));
-    SelectObject(drawDc, g_fontTiny ? g_fontTiny : (g_fontHint ? g_fontHint : g_fontSmall));
-    RECT labelRc{ rc.left + S(5), rc.top, rc.right - S(52), rc.bottom };
-    DrawTextW(drawDc, L"Clip Meter", -1, &labelRc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-
-    RECT inner{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
-    RECT pulse{};
-    const int pulseWidth = S(44);
-    if (clipRecent) {
-        pulse = { std::max(inner.left, inner.right - pulseWidth), inner.top, inner.right, inner.bottom };
-        FillSolidRect(drawDc, pulse, clipColor);
-    }
-
-    if (clipRecent) {
-        SetTextColor(drawDc, RGB(255, 255, 255));
-        SelectObject(drawDc, g_fontTiny ? g_fontTiny : (g_fontHint ? g_fontHint : g_fontSmall));
-        const wchar_t* tag = L"CLIP";
-        DrawTextW(drawDc, tag, -1, &pulse, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
-    }
-
-    if (buffered) {
-        BitBlt(
-            hdc,
-            rcStrip.left,
-            rcStrip.top,
-            targetWidth,
-            targetHeight,
-            memDc,
-            0,
-            0,
-            SRCCOPY);
-        SelectObject(memDc, oldBmp);
-        DeleteObject(memBmp);
-        DeleteDC(memDc);
+const wchar_t* PageTitle(int page) {
+    switch (page) {
+    case kPageSource: return Tr(Str::NavSource);
+    case kPageMix: return Tr(Str::NavMix);
+    case kPageHotkeys: return Tr(Str::NavHotkeys);
+    case kPageAppearance: return Tr(Str::NavAppearance);
+    default: return Tr(Str::NavDiagnostics);
     }
 }
 
-void DrawSourceComboItem(const DRAWITEMSTRUCT* dis) {
-    if (!dis || dis->itemID == static_cast<UINT>(-1)) {
-        return;
+void ShowPage(HWND hwnd, int page, bool persist) {
+    g_page = std::clamp(page, 0, kPageCount - 1);
+    for (const auto& pc : g_pageControls) {
+        HWND ctl = GetDlgItem(hwnd, pc.id);
+        if (ctl) {
+            ShowWindow(ctl, pc.page == g_page ? SW_SHOWNA : SW_HIDE);
+        }
     }
-    const bool selected = (dis->itemState & ODS_SELECTED) != 0;
-    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    for (int i = 0; i < kPageCount; ++i) {
+        InvalidateRect(GetDlgItem(hwnd, IDC_NAV_FIRST + i), nullptr, FALSE);
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    if (persist) {
+        ApplyLiveSettings(hwnd, false, false);
+    }
+}
 
-    std::wstring itemText;
-    const LRESULT textLen = SendMessageW(dis->hwndItem, CB_GETLBTEXTLEN, dis->itemID, 0);
-    if (textLen > 0 && textLen != CB_ERR) {
-        itemText.resize(static_cast<size_t>(textLen) + 1U);
-        const LRESULT copied = SendMessageW(
-            dis->hwndItem,
-            CB_GETLBTEXT,
-            dis->itemID,
-            reinterpret_cast<LPARAM>(itemText.data()));
-        if (copied != CB_ERR && copied >= 0) {
-            itemText.resize(static_cast<size_t>(copied));
-        } else {
-            itemText.clear();
+// Paints the window scene. Only elements that touch `paintRc` are drawn: meter updates
+// invalidate small rectangles many times per second, and the DC is clipped to them.
+void PaintMainWindow(HDC dc, const RECT& clientRc, const RECT& paintRc) {
+    const auto touches = [&paintRc](const RECT& r) {
+        RECT overlap{};
+        return IntersectRect(&overlap, &r, &paintRc) != FALSE;
+    };
+    FillRect(dc, &paintRc, g_brushBg);
+
+    // Content panel with rounded top-left corner, like the Windows 11 settings app.
+    RECT panel{ S(kSidebarWidthPx), S(10), clientRc.right + S(20), clientRc.bottom + S(20) };
+    if (touches(panel)) {
+        DrawRoundRect(dc, panel, S(8), FilledBordered(g_theme.content, g_theme.border));
+    }
+
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, g_theme.text);
+    HGDIOBJ oldFont = SelectObject(dc, g_fontBrand ? g_fontBrand : g_fontBody);
+
+    // Brand
+    RECT logo{ S(20), S(22), S(48), S(50) };
+    RECT brandRc{ S(58), S(22), S(kSidebarWidthPx - 10), S(50) };
+    if (touches(logo) || touches(brandRc)) {
+        DrawRoundRect(dc, logo, S(8), Filled(g_theme.accent));
+        RECT logoIcon = logo;
+        InflateRect(&logoIcon, -S(6), -S(6));
+        DrawGlyph(dc, Glyph::Mic, logoIcon, g_theme.accentText, 2.0f);
+        DrawTextW(dc, L"MicMix", -1, &brandRc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    }
+
+    // Page title
+    const int cx0 = S(kContentLeftPx);
+    const int cx1 = S(kContentRightPx);
+    RECT titleRc{ cx0, S(24), cx1, S(66) };
+    if (touches(titleRc)) {
+        SelectObject(dc, g_fontPageTitle ? g_fontPageTitle : g_fontBody);
+        DrawTextW(dc, PageTitle(g_page), -1, &titleRc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    }
+
+    if (touches(g_rcHeaderBadge)) {
+        DrawStatusCard(dc);
+    }
+
+    for (const auto& card : g_cards) {
+        if (card.page == g_page && touches(card.rc)) {
+            DrawCard(dc, card.rc);
+        }
+    }
+    const int pad = S(kRowPadPx);
+    for (const auto& row : g_rows) {
+        if (row.page != g_page || !touches(row.rc)) {
+            continue;
+        }
+        const bool hasSubtitle = row.subtitle != kNoText;
+        RECT tr{ row.rc.left + pad, row.rc.top + S(13), row.textRight, row.rc.top + S(33) };
+        if (!hasSubtitle) {
+            tr = { row.rc.left + pad, row.rc.top, row.textRight, row.rc.bottom };
+        }
+        SetTextColor(dc, g_theme.text);
+        SelectObject(dc, g_fontRowTitle ? g_fontRowTitle : g_fontBody);
+        DrawTextW(dc, Tr(static_cast<Str>(row.title)), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (row.subtitle >= 0) {
+            RECT sr{ row.rc.left + pad, row.rc.top + S(33), row.textRight, row.rc.top + S(51) };
+            SetTextColor(dc, g_theme.muted);
+            SelectObject(dc, g_fontSmall ? g_fontSmall : g_fontBody);
+            DrawTextW(dc, Tr(static_cast<Str>(row.subtitle)), -1, &sr, DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        if (row.divider) {
+            RECT line{ row.rc.left + 1, row.rc.bottom - 1, row.rc.right - 1, row.rc.bottom };
+            FillSolidRect(dc, line, g_theme.divider);
         }
     }
 
-    RECT rc = dis->rcItem;
-    if (selected) {
-        FillSolidRect(dis->hDC, rc, RGB(218, 234, 255));
-    } else {
-        FillSolidRect(dis->hDC, rc, RGB(255, 255, 255));
-    }
-
-    const LRESULT itemData = SendMessageW(dis->hwndItem, CB_GETITEMDATA, dis->itemID, 0);
-    const bool isSelectableSource = !(itemData < 0 || itemData == CB_ERR || static_cast<size_t>(itemData) >= g_sourceChoices.size());
-
-    HICON icon = nullptr;
-    if (isSelectableSource) {
-        const SourceChoice& choice = g_sourceChoices[static_cast<size_t>(itemData)];
-        if (choice.type == SourceChoiceType::Loopback) {
-            icon = g_loopbackFallbackIcon;
-        } else {
-            EnsureAppIconForPid(choice.pid);
-            if (auto it = g_appIconsByPid.find(choice.pid); it != g_appIconsByPid.end()) {
-                icon = it->second;
-            } else {
-                icon = g_appFallbackIcon;
+    if (g_page == kPageMix) {
+        if (touches(g_rcMeter)) {
+            DrawLevelMeter(dc, g_rcMeter, IsMusicMeterActive(g_lastTelemetry), g_meterVisualDb, g_meterHoldDb);
+        }
+        if (touches(g_rcMicMeter)) {
+            DrawLevelMeter(dc, g_rcMicMeter, g_lastTelemetry.micRmsDbfs > -119.0f, g_micMeterVisualDb, g_micMeterHoldDb);
+        }
+        const float shownMusicPeak = (g_lastTelemetry.musicSendPeakDbfs > -119.0f) ? g_lastTelemetry.musicSendPeakDbfs : g_lastTelemetry.musicPeakDbfs;
+        if (touches(g_rcMusicClip)) {
+            DrawClipStrip(dc, g_rcMusicClip, ClipDangerUnitFromDb(shownMusicPeak), g_lastTelemetry.sourceClipRecent);
+        }
+        if (touches(g_rcMicClip)) {
+            DrawClipStrip(dc, g_rcMicClip, ClipDangerUnitFromDb(g_lastTelemetry.micPeakDbfs), g_lastTelemetry.micClipRecent);
+        }
+    } else if (g_page == kPageHotkeys) {
+        for (const auto& card : g_cards) {
+            if (card.page == kPageHotkeys) {
+                RECT hint{ card.rc.left + S(2), card.rc.bottom + S(10), card.rc.right, card.rc.bottom + S(30) };
+                SetTextColor(dc, g_theme.muted);
+                SelectObject(dc, g_fontSmall ? g_fontSmall : g_fontBody);
+                DrawTextW(dc, Tr(Str::HotkeyHint), -1, &hint, DT_SINGLELINE | DT_TOP | DT_NOPREFIX);
             }
         }
+    } else if (g_page == kPageDiagnostics) {
+        RECT statusBox = g_rcStatus;
+        InflateRect(&statusBox, S(8), S(6));
+        DrawRoundRect(dc, statusBox, S(6), FilledBordered(g_theme.statusBg, g_theme.statusBorder));
+        SetTextColor(dc, g_theme.statusText);
+        SelectObject(dc, g_fontMono ? g_fontMono : g_fontBody);
+        RECT statusRc = g_rcStatus;
+        InflateRect(&statusRc, -S(4), -S(2));
+        DrawTextW(dc, g_lastStatusText.empty() ? L"State: Stopped" : g_lastStatusText.c_str(), -1, &statusRc,
+                  DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK);
     }
+    SelectObject(dc, oldFont);
+}
 
-    int textLeft = rc.left + S(10);
-    const int iconSize = S(kSourceIconSizePx);
-    if (icon) {
-        const int iconY = rc.top + ((rc.bottom - rc.top - iconSize) / 2);
-        DrawIconEx(dis->hDC, rc.left + S(8), iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
-        textLeft = rc.left + S(8) + iconSize + S(8);
-    }
-
-    SetBkMode(dis->hDC, TRANSPARENT);
-    if (disabled) {
-        SetTextColor(dis->hDC, RGB(150, 156, 166));
-    } else if (itemData == kSourceItemHeader) {
-        SetTextColor(dis->hDC, RGB(104, 112, 124));
-    } else if (itemData == kSourceItemDivider) {
-        SetTextColor(dis->hDC, RGB(184, 190, 200));
-    } else if (itemData == kSourceItemPlaceholder) {
-        SetTextColor(dis->hDC, RGB(132, 138, 148));
+void TogglePower(HWND hwnd) {
+    auto& app = MicMixApp::Instance();
+    if (IsSourceStateActive(app.GetSourceStatus().state)) {
+        app.StopSource();
     } else {
-        SetTextColor(dis->hDC, RGB(32, 36, 44));
+        app.StartSource();
     }
-    SelectObject(dis->hDC, g_fontBody ? g_fontBody : GetStockObject(DEFAULT_GUI_FONT));
+    UpdateStatus(hwnd);
+    InvalidateRect(GetDlgItem(hwnd, IDC_POWER), nullptr, FALSE);
+    RefreshMini(true);
+}
 
-    RECT textRc = rc;
-    textRc.left = textLeft;
-    DrawTextW(dis->hDC, itemText.c_str(), -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+std::wstring GetComboSelectedText(HWND combo) {
+    if (!combo) {
+        return {};
+    }
+    const int sel = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    if (sel < 0) {
+        return {};
+    }
+    const LRESULT len = SendMessageW(combo, CB_GETLBTEXTLEN, static_cast<WPARAM>(sel), 0);
+    if (len <= 0 || len == CB_ERR) {
+        return {};
+    }
+    std::wstring text(static_cast<size_t>(len) + 1U, L'\0');
+    const LRESULT copied = SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(text.data()));
+    text.resize(copied > 0 ? static_cast<size_t>(copied) : 0U);
+    return text;
+}
 
-    if ((dis->itemState & ODS_FOCUS) != 0) {
-        RECT focus = rc;
-        focus.left += S(2);
-        focus.right -= S(2);
-        DrawFocusRect(dis->hDC, &focus);
+// Status card headline and route line; repaints only when the text changes.
+bool g_statusActionVisible = false;
+
+void UpdateStatusCardText(HWND hwnd, const MicMixSettings& s, const SourceStatus& st, const TelemetrySnapshot& t) {
+    std::wstring title;
+    std::wstring subtitle;
+    bool showAction = false;
+    const std::wstring src = GetComboSelectedText(GetDlgItem(hwnd, IDC_SOURCE));
+    std::wstring mic = GetComboSelectedText(GetDlgItem(hwnd, IDC_MIC_DEVICE));
+    if (mic.empty()) {
+        mic = Tr(Str::DefaultMicrophone);
+    }
+    const std::wstring route = (src.empty() ? std::wstring(Tr(Str::NoSourceSelected)) : src) + L"  \x2192  " + mic;
+    switch (g_headerStatusBadgeState) {
+    case HeaderStatusBadgeState::Active:
+        title = Tr(Str::StatusSending);
+        subtitle = route;
+        break;
+    case HeaderStatusBadgeState::Muted:
+        title = Tr(Str::StatusMuted);
+        subtitle = route;
+        break;
+    case HeaderStatusBadgeState::Waiting:
+        if (!t.captureActive) {
+            title = Tr(Str::StatusNotConnected);
+            subtitle = Tr(Str::StatusNotConnectedSub);
+        } else if (!s.forceTxEnabled) {
+            title = Tr(Str::StatusVoiceOnly);
+            subtitle = Tr(Str::StatusVoiceOnlySub);
+            showAction = true;
+        } else if (!t.musicActive) {
+            title = Tr(Str::StatusWaitingMusic);
+            subtitle = Tr(Str::StatusWaitingMusicSub);
+        } else {
+            title = Tr(Str::StatusNotSending);
+            subtitle = Tr(Str::StatusNotSendingSub);
+        }
+        break;
+    case HeaderStatusBadgeState::Error:
+        title = Tr(Str::StatusError);
+        subtitle = st.message.empty() ? std::wstring(Tr(Str::SourceErrorFallback)) : Utf8ToWide(st.message);
+        break;
+    default:
+        title = Tr(Str::StatusOff);
+        subtitle = src.empty() ? std::wstring(Tr(Str::StatusOffHint)) : Tr(Str::StatusReadyPrefix) + route;
+        break;
+    }
+    if (showAction != g_statusActionVisible) {
+        g_statusActionVisible = showAction;
+        ShowWindow(GetDlgItem(hwnd, IDC_STATUS_ACTION), showAction ? SW_SHOWNA : SW_HIDE);
+        g_statusTitle.clear(); // text area width changed
+    }
+    if (title != g_statusTitle || subtitle != g_statusSubtitle) {
+        g_statusTitle = title;
+        g_statusSubtitle = subtitle;
+        InvalidateRect(hwnd, &g_rcHeaderBadge, FALSE);
     }
 }
 
-void DrawOwnerCheckbox(const DRAWITEMSTRUCT* dis) {
-    if (!dis) {
+// ---------------------------------------------------------------------------------------
+// Update check
+// ---------------------------------------------------------------------------------------
+
+std::mutex g_updateMutex;
+std::thread g_updateThread;
+UpdateInfo g_updateInfo;
+bool g_updateStarted = false;
+
+void PublishUpdateInfo(const UpdateInfo& info) {
+    {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        g_updateInfo = info;
+    }
+    HWND hwnd = g_hwnd.load(std::memory_order_acquire);
+    if (hwnd && info.available) {
+        PostMessageW(hwnd, kMsgUpdateFound, 0, 0);
+    }
+}
+
+UpdateInfo GetUpdateInfo() {
+    std::lock_guard<std::mutex> lock(g_updateMutex);
+    return g_updateInfo;
+}
+
+// Runs at most once per TeamSpeak session, in the background.
+void StartUpdateCheck() {
+    std::lock_guard<std::mutex> lock(g_updateMutex);
+    if (g_updateStarted) {
         return;
     }
+    g_updateStarted = true;
+    try {
+        g_updateThread = std::thread([] {
+            PublishUpdateInfo(CheckForUpdate(MICMIX_VERSION, MICMIX_UPDATE_REPO));
+        });
+    } catch (...) {
+        LogError("update check thread start failed");
+    }
+}
+
+void StopUpdateCheck() {
+    CancelUpdateCheck();
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(g_updateMutex);
+        worker = std::move(g_updateThread);
+    }
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
+
+void ShowUpdateHint(HWND hwnd) {
+    HWND button = GetDlgItem(hwnd, IDC_UPDATE);
+    if (!button) {
+        return;
+    }
+    const UpdateInfo info = GetUpdateInfo();
+    const bool show = info.available && GetOwnerCheckboxValue(IDC_UPDATE_CHECK);
+    ShowWindow(button, show ? SW_SHOWNA : SW_HIDE);
+    InvalidateRect(button, nullptr, FALSE);
+}
+
+void DrawUpdateButton(const DRAWITEMSTRUCT* dis) {
     RECT rc = dis->rcItem;
-    FillSolidRect(dis->hDC, rc, g_theme.card);
+    FillSolidRect(dis->hDC, rc, g_theme.bg);
+    const bool hover = dis->hwndItem == g_hoverControl;
+    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    COLORREF fill = g_theme.accentSoft;
+    if (pressed) {
+        fill = MixColor(g_theme.accentSoft, g_theme.accent, 0.25f);
+    } else if (hover) {
+        fill = MixColor(g_theme.accentSoft, g_theme.accent, 0.12f);
+    }
+    DrawRoundRect(dis->hDC, rc, S(6), FilledBordered(fill, g_theme.accent));
+    const COLORREF fg = g_theme.dark ? g_theme.accentHover : g_theme.accent;
+    RECT icon{ rc.left + S(10), rc.top + ((rc.bottom - rc.top - S(16)) / 2), rc.left + S(26), rc.top + ((rc.bottom - rc.top - S(16)) / 2) + S(16) };
+    DrawGlyph(dis->hDC, Glyph::Download, icon, fg, 2.0f);
 
-    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-    const bool checked = GetOwnerCheckboxValue(dis->CtlID);
+    const UpdateInfo info = GetUpdateInfo();
+    wchar_t text[96]{};
+    swprintf_s(text, Tr(Str::UpdateAvailable), Utf8ToWide(info.version).c_str());
+    RECT textRc{ icon.right + S(8), rc.top, rc.right - S(6), rc.bottom };
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, fg);
+    HGDIOBJ oldFont = SelectObject(dis->hDC, g_fontButton ? g_fontButton : g_fontBody);
+    DrawTextW(dis->hDC, text, -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(dis->hDC, oldFont);
+}
 
-    const int boxSize = S(15);
-    RECT box{
-        rc.left + S(2),
-        rc.top + ((rc.bottom - rc.top - boxSize) / 2),
-        rc.left + S(2) + boxSize,
-        rc.top + ((rc.bottom - rc.top - boxSize) / 2) + boxSize
+void OpenUpdatePage(HWND hwnd) {
+    const UpdateInfo info = GetUpdateInfo();
+    // The URL is built from the configured repository and a validated tag.
+    if (info.available && info.url.rfind("https://github.com/", 0) == 0) {
+        ShellExecuteW(hwnd, L"open", Utf8ToWide(info.url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Language
+// ---------------------------------------------------------------------------------------
+
+void PopulateLanguageCombo(HWND hwnd) {
+    HWND combo = GetDlgItem(hwnd, IDC_LANGUAGE);
+    if (!combo) {
+        return;
+    }
+    const auto& langs = I18nLanguages();
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    // First entry: "Automatic (<language TeamSpeak/Windows resolves to>)".
+    const std::string autoCode = I18nAutoCode();
+    std::wstring autoName;
+    for (const auto& l : langs) {
+        if (autoCode == l.code) {
+            autoName = l.nativeName;
+        }
+    }
+    const std::wstring autoLabel = std::wstring(Tr(Str::LanguageAuto)) + (autoName.empty() ? L"" : L" (" + autoName + L")");
+    LRESULT idx = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(autoLabel.c_str()));
+    SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(idx), static_cast<LPARAM>(-1));
+    int selected = 0;
+    for (size_t i = 0; i < langs.size(); ++i) {
+        idx = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(langs[i].nativeName));
+        SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(idx), static_cast<LPARAM>(i));
+        if (g_uiLanguage == langs[i].code) {
+            selected = static_cast<int>(idx);
+        }
+    }
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(selected), 0);
+}
+
+// Re-labels every control and repaints both windows in the active language.
+// Turns "send music when mic is silent" on or off from anywhere (status card, mini mode).
+void SetForceTxFromUi(HWND hwnd, bool on) {
+    if (GetOwnerCheckboxValue(IDC_FORCE_TX) == on) {
+        return;
+    }
+    SetOwnerCheckboxValue(IDC_FORCE_TX, on);
+    InvalidateRect(GetDlgItem(hwnd, IDC_FORCE_TX), nullptr, TRUE);
+    ApplyLiveSettings(hwnd, false);
+    UpdateStatus(hwnd);
+    RefreshMini(true);
+}
+
+void ApplyLanguageToUi(HWND hwnd) {
+    const Str nav[kPageCount] = { Str::NavSource, Str::NavMix, Str::NavHotkeys, Str::NavAppearance, Str::NavDiagnostics };
+    for (int i = 0; i < kPageCount; ++i) {
+        SetWindowTextW(GetDlgItem(hwnd, IDC_NAV_FIRST + i), Tr(nav[i]));
+    }
+    const std::pair<int, Str> labels[] = {
+        { IDC_OPEN_MINI, Str::MiniModeButton }, { IDC_RESCAN, Str::Refresh }, { IDC_SAVE, Str::Restart },
+        { IDC_STATUS_ACTION, Str::ActionAlwaysSend },
+        { IDC_MUTE, Str::MuteMusic }, { IDC_MIC_INPUT_MUTE, Str::MuteMic },
+        { IDC_MUTE_HOTKEY_SET, Str::HotkeySet }, { IDC_MIC_INPUT_HOTKEY_SET, Str::HotkeySet },
+        { IDC_THEME_SYSTEM, Str::ThemeSystem }, { IDC_THEME_LIGHT, Str::ThemeLight }, { IDC_THEME_DARK, Str::ThemeDark },
     };
+    for (const auto& [id, str] : labels) {
+        SetWindowTextW(GetDlgItem(hwnd, id), Tr(str));
+    }
+    UpdateMonitorButton(hwnd);
+    if (!IsCapturingHotkey()) {
+        UpdateHotkeyLabels(hwnd);
+    }
+    // Force the periodic texts to be rewritten on the next status tick.
+    g_lastMusicMeterText.clear();
+    g_lastMicMeterText.clear();
+    g_lastMusicClipEvents = std::numeric_limits<uint64_t>::max();
+    g_lastMicClipEvents = std::numeric_limits<uint64_t>::max();
+    g_windowTitleStateValid = false;
+    g_statusTitle.clear();
 
-    FillSolidRect(dis->hDC, box, RGB(252, 253, 255));
+    PopulateCombos(hwnd);
+    LoadSettings(hwnd);
+    PopulateLanguageCombo(hwnd);
+    UpdateStatus(hwnd);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    if (g_miniHwnd) {
+        SyncMiniFromMain();
+        RedrawWindow(g_miniHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+}
 
-    // Uniform thin 1px border.
-    const COLORREF borderColor = disabled ? GetSysColor(COLOR_GRAYTEXT) : GetSysColor(COLOR_BTNSHADOW);
-    HPEN border = CreatePen(PS_SOLID, 1, borderColor);
-    HGDIOBJ oldPen = SelectObject(dis->hDC, border);
-    HGDIOBJ oldBrush = SelectObject(dis->hDC, GetStockObject(HOLLOW_BRUSH));
-    Rectangle(dis->hDC, box.left, box.top, box.right, box.bottom);
-    SelectObject(dis->hDC, oldBrush);
-    SelectObject(dis->hDC, oldPen);
-    DeleteObject(border);
+void SetUiLanguage(HWND hwnd, const std::string& code) {
+    if (code == g_uiLanguage) {
+        return;
+    }
+    g_uiLanguage = code;
+    I18nApply(g_uiLanguage);
+    ApplyLiveSettings(hwnd, false);
+    ApplyLanguageToUi(hwnd);
+}
 
-    if (checked) {
-        HPEN markPen = CreatePen(PS_SOLID, std::max(1, S(2)), disabled ? RGB(130, 136, 148) : RGB(54, 68, 92));
-        HGDIOBJ oldMarkPen = SelectObject(dis->hDC, markPen);
-        const int pad = S(3);
-        MoveToEx(dis->hDC, box.left + pad, box.top + pad, nullptr);
-        LineTo(dis->hDC, box.right - pad - 1, box.bottom - pad - 1);
-        MoveToEx(dis->hDC, box.right - pad - 1, box.top + pad, nullptr);
-        LineTo(dis->hDC, box.left + pad, box.bottom - pad - 1);
-        SelectObject(dis->hDC, oldMarkPen);
-        DeleteObject(markPen);
+// ---------------------------------------------------------------------------------------
+// DPI handling (per-monitor v2): rescale fonts, layout and window sizes on DPI changes.
+// ---------------------------------------------------------------------------------------
+
+// Windows 10 1607+ APIs, resolved at runtime so older systems keep working (unscaled).
+void EnablePerMonitorDpiForThread() {
+    using SetCtxFn = HANDLE(WINAPI*)(HANDLE);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    auto setCtx = user32 ? reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(user32, "SetThreadDpiAwarenessContext"))) : nullptr;
+    if (!setCtx) {
+        return;
+    }
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4), falling back to PER_MONITOR_AWARE (-3).
+    if (!setCtx(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)))) {
+        setCtx(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-3)));
+    }
+}
+
+SIZE WindowSizeForClient(int clientW, int clientH, DWORD style, int dpi) {
+    RECT rc{ 0, 0, clientW, clientH };
+    using AdjustForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static AdjustForDpiFn adjust = []() -> AdjustForDpiFn {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        return user32 ? reinterpret_cast<AdjustForDpiFn>(reinterpret_cast<void*>(GetProcAddress(user32, "AdjustWindowRectExForDpi"))) : nullptr;
+    }();
+    if (adjust) {
+        adjust(&rc, style, FALSE, 0, static_cast<UINT>(dpi));
+    } else {
+        AdjustWindowRectEx(&rc, style, FALSE, 0);
+    }
+    return { rc.right - rc.left, rc.bottom - rc.top };
+}
+
+void ApplyMiniFonts(HWND mini) {
+    EnumChildWindows(mini, [](HWND child, LPARAM) -> BOOL {
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontBody), TRUE);
+        return TRUE;
+    }, 0);
+}
+
+struct DpiScale {
+    int from = 96;
+    int to = 96;
+    int Px(int v) const { return MulDiv(v, to, from); }
+    void Rect(RECT& r) const {
+        r = { Px(r.left), Px(r.top), Px(r.right), Px(r.bottom) };
+    }
+};
+
+void ScaleChildWindows(HWND parent, const DpiScale& scale) {
+    struct Ctx {
+        HWND parent;
+        const DpiScale* scale;
+    } ctx{ parent, &scale };
+    EnumChildWindows(parent, [](HWND child, LPARAM lp) -> BOOL {
+        const auto* c = reinterpret_cast<const Ctx*>(lp);
+        if (GetParent(child) != c->parent) {
+            return TRUE;
+        }
+        RECT rc{};
+        GetWindowRect(child, &rc);
+        MapWindowPoints(nullptr, c->parent, reinterpret_cast<LPPOINT>(&rc), 2);
+        c->scale->Rect(rc);
+        wchar_t cls[32]{};
+        GetClassNameW(child, cls, static_cast<int>(std::size(cls)));
+        if (_wcsicmp(cls, WC_COMBOBOXW) == 0) {
+            // For a drop-down list the height passed to MoveWindow includes the open list.
+            MoveWindow(child, rc.left, rc.top, rc.right - rc.left, S(300), FALSE);
+            SendMessageW(child, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(24));
+            SendMessageW(child, CB_SETITEMHEIGHT, 0, S(24));
+        } else {
+            MoveWindow(child, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, FALSE);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+}
+
+// Moves both windows to a new DPI. `source` received WM_DPICHANGED and gets the
+// suggested rectangle; the other window keeps its position and is resized.
+void ApplyDpi(HWND source, int newDpi, const RECT* suggested) {
+    HWND main = g_hwnd.load(std::memory_order_acquire);
+    HWND mini = g_miniHwnd;
+    if (newDpi <= 0 || newDpi == g_dpi) {
+        if (source && suggested) {
+            SetWindowPos(source, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                         suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return;
+    }
+    const DpiScale scale{ g_dpi, newDpi };
+    g_dpi = newDpi;
+    ReleaseFonts();
+    EnsureUiResources();
+
+    for (auto& row : g_rows) {
+        scale.Rect(row.rc);
+        row.textRight = scale.Px(row.textRight);
+    }
+    for (auto& card : g_cards) {
+        scale.Rect(card.rc);
+    }
+    for (RECT* r : { &g_rcHeaderBadge, &g_rcMeter, &g_rcMicMeter, &g_rcMusicClip, &g_rcMicClip, &g_rcStatus,
+                     &g_rcThemeSegment, &g_rcMiniPanel, &g_rcMiniGainText, &g_rcMiniMusicMeter, &g_rcMiniMicMeter,
+                     &g_rcMiniHint }) {
+        scale.Rect(*r);
     }
 
-    wchar_t text[256]{};
-    GetWindowTextW(dis->hwndItem, text, static_cast<int>(std::size(text)));
-    RECT textRc = rc;
-    textRc.left = box.right + S(8);
-    SetBkMode(dis->hDC, TRANSPARENT);
-    SetTextColor(dis->hDC, disabled ? RGB(144, 150, 162) : g_theme.text);
-    SelectObject(dis->hDC, g_fontControlLarge ? g_fontControlLarge : g_fontBody);
-    DrawTextW(dis->hDC, text, -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    const auto resize = [&](HWND w, int clientW, int clientH, DWORD style) {
+        if (!w) {
+            return;
+        }
+        if (w == source && suggested) {
+            SetWindowPos(w, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
+                         suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return;
+        }
+        const SIZE sz = WindowSizeForClient(S(clientW), S(clientH), style, g_dpi);
+        SetWindowPos(w, nullptr, 0, 0, sz.cx, sz.cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    };
+    if (main) {
+        ScaleChildWindows(main, scale);
+        ApplyFonts(main);
+        resize(main, kClientWidthPx, kClientHeightPx, kMainWindowStyle);
+        RedrawWindow(main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+    if (mini) {
+        ScaleChildWindows(mini, scale);
+        ApplyMiniFonts(mini);
+        resize(mini, kMiniClientWidthPx, kMiniClientHeightPx, kMiniWindowStyle);
+        RedrawWindow(mini, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+}
 
+// After a window is shown on another monitor, bring the shared layout to that monitor's DPI.
+void SyncDpiToWindow(HWND w) {
+    if (w) {
+        ApplyDpi(nullptr, static_cast<int>(GetDpiForWindow(w)), nullptr);
+    }
+}
+
+bool DispatchMainDrawItem(HWND hwnd, const DRAWITEMSTRUCT* dis) {
+    if (dis->CtlID == IDC_SOURCE) {
+        DrawSourceComboItem(dis);
+        return true;
+    }
+    if (dis->CtlID == IDC_MIC_DEVICE || dis->CtlID == IDC_LANGUAGE) {
+        DrawPlainComboItem(dis);
+        return true;
+    }
+    if (IsOwnerPushButtonControlId(static_cast<int>(dis->CtlID))) {
+        DrawPushButton(dis);
+        return true;
+    }
+    if (IsThemeSegmentControlId(static_cast<int>(dis->CtlID))) {
+        DrawThemeSegment(hwnd, dis);
+        return true;
+    }
+    if (dis->CtlID == IDC_UPDATE) {
+        DrawUpdateButton(dis);
+        return true;
+    }
+    if (IsOwnerCheckboxControlId(static_cast<int>(dis->CtlID))) {
+        DrawOwnerCheckbox(dis);
+        return true;
+    }
+    if (IsNavControlId(static_cast<int>(dis->CtlID))) {
+        DrawNavItem(dis);
+        return true;
+    }
+    if (dis->CtlID == IDC_POWER) {
+        DrawPowerToggle(dis, IsSourceStateActive(MicMixApp::Instance().GetSourceStatus().state));
+        return true;
+    }
+    return false;
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE: {
         g_dpi = GetDpiForWindow(hwnd);
+        {
+            const MicMixSettings initial = MicMixApp::Instance().GetSettings();
+            g_themeMode = initial.uiThemeMode;
+            g_page = std::clamp(initial.uiLastOpenTab, 0, kPageCount - 1);
+            // Resolve "auto" again on every open so a changed TeamSpeak language is picked up.
+            g_uiLanguage = initial.uiLanguage;
+            I18nApply(g_uiLanguage);
+        }
+        g_hoverControl = nullptr;
+        SelectThemePalette(g_themeMode);
         EnsureUiResources();
-        ComputeLayout();
         g_hotkeyRefreshTick = 0;
         g_hotkeyCaptureTarget = HotkeyCaptureTarget::None;
         g_lastMusicClipEvents = std::numeric_limits<uint64_t>::max();
@@ -1805,133 +1898,173 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_headerStatusBadgeState = HeaderStatusBadgeState::Off;
         g_windowTitleActive = false;
         g_windowTitleStateValid = false;
-        const std::wstring versionText = Utf8ToWide(std::string("v") + MICMIX_VERSION + "  by dabinuss");
+        g_statusTitle = Tr(Str::StatusOff);
+        g_statusSubtitle = Tr(Str::StatusOffHint);
+        g_rows.clear();
+        g_cards.clear();
+        g_pageControls.clear();
 
-        const int contentLeft = S(kCardMarginPx + kCardInnerPaddingPx);
-        const int contentRight = S(kClientWidthPx - kCardMarginPx - kCardInnerPaddingPx);
-        const int controlGap = S(12);
-        const int labelX = contentLeft;
-        const int fieldX = S(180);
-        const int actionButtonW = S(142);
-        const int monitorButtonW = S(122);
-        const int refreshButtonW = S(130);
-        const int gainSliderW = S(360);
-        const int gainSliderLeftNudge = S(6);
-        const int meterW = S(340);
-        const int sourceW = contentRight - fieldX - controlGap - refreshButtonW;
-        const int micComboW = contentRight - fieldX;
-        const int statusTextX = fieldX + meterW + S(4);
-        const int statusTextW = contentRight - statusTextX;
-        const int valueTextX = fieldX + gainSliderW;
-        const int forceTxToggleW = S(240);
-        const int muteToggleW = S(156);
-        const int muteToggleGap = S(10);
-        const int muteMusicToggleX = fieldX + muteToggleW + muteToggleGap;
-        const int hintTopOffset = S(38);
-        const int headerMetaW = S(300);
-        const int headerMetaX = contentRight - headerMetaW;
-        const int headerBadgeH = S(22);
-        const int titleX = contentLeft;
-        const int titleY = S(14);
-        const int titleH = S(36);
-        int titleW = S(112);
-        int headerBadgeW = S(74);
-        HDC measureDc = GetDC(hwnd);
-        if (measureDc) {
-            HGDIOBJ oldFont = SelectObject(measureDc, g_fontTitle ? g_fontTitle : g_fontBody);
-            SIZE titleTextSize{};
-            if (GetTextExtentPoint32W(measureDc, L"MicMix", 6, &titleTextSize) != 0) {
-                titleW = titleTextSize.cx + S(2);
+        const int cx0 = S(kContentLeftPx);
+        const int cx1 = S(kContentRightPx);
+        const int pad = S(kRowPadPx);
+        const int clientH = S(kClientHeightPx);
+
+        const auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, int page) -> HWND {
+            HWND ctl = CreateWindowW(cls, text, WS_CHILD | style, x, y, w, h, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+            if (page >= 0) {
+                g_pageControls.push_back({ page, id });
+            } else if (ctl) {
+                ShowWindow(ctl, SW_SHOW);
             }
-            SelectObject(measureDc, g_fontSmall ? g_fontSmall : g_fontBody);
-            SIZE badgeTextSize{};
-            if (GetTextExtentPoint32W(measureDc, L"ACTIVE", 6, &badgeTextSize) != 0) {
-                headerBadgeW = std::clamp(static_cast<int>(badgeTextSize.cx) + S(28), S(78), S(108));
+            return ctl;
+        };
+        int y = 0;
+        int cardTop = 0;
+        int lastRow = -1;
+        const auto beginCard = [&](int top) {
+            y = top;
+            cardTop = top;
+            lastRow = -1;
+        };
+        const auto addRow = [&](int page, int h, Str title, int subtitle, int textRight = 0) -> RECT {
+            if (lastRow >= 0) {
+                g_rows[static_cast<size_t>(lastRow)].divider = true;
             }
-            SelectObject(measureDc, oldFont);
-            ReleaseDC(hwnd, measureDc);
+            RowDef row;
+            row.page = page;
+            row.rc = { cx0, y, cx1, y + S(h) };
+            row.title = static_cast<int>(title);
+            row.subtitle = subtitle;
+            row.textRight = textRight > 0 ? textRight : cx1 - S(150);
+            g_rows.push_back(row);
+            lastRow = static_cast<int>(g_rows.size()) - 1;
+            y += S(h);
+            return row.rc;
+        };
+        const auto endCard = [&](int page) {
+            g_cards.push_back({ page, { cx0, cardTop, cx1, y } });
+            y += S(16);
+        };
+        const auto centerY = [](const RECT& r, int h) { return r.top + ((r.bottom - r.top - h) / 2); };
+
+        // Sidebar ------------------------------------------------------------------
+        const Str navNames[kPageCount] = { Str::NavSource, Str::NavMix, Str::NavHotkeys, Str::NavAppearance, Str::NavDiagnostics };
+        for (int i = 0; i < kPageCount; ++i) {
+            make(L"BUTTON", Tr(navNames[i]), WS_TABSTOP | BS_OWNERDRAW, S(10), S(72) + (i * S(42)), S(kSidebarWidthPx - 20), S(38), IDC_NAV_FIRST + i, -1);
         }
-        const int headerBadgeX = titleX + titleW + S(2);
-        const int headerBadgeY = titleY + ((titleH - headerBadgeH) / 2) - S(1);
-        const int statusX = contentLeft;
-        const int statusY = S(704);
-        const int statusW = contentRight - statusX;
-        const int statusH = S(44);
-        g_rcHeaderBadge = { headerBadgeX, headerBadgeY, headerBadgeX + headerBadgeW, headerBadgeY + headerBadgeH };
-        g_rcStatus = { statusX, statusY, statusX + statusW, statusY + statusH };
+        make(L"BUTTON", Tr(Str::MiniModeButton), WS_TABSTOP | BS_OWNERDRAW, S(14), clientH - S(130), S(kSidebarWidthPx - 28), S(32), IDC_OPEN_MINI, -1);
+        // Shown by ShowUpdateHint() once a newer release is known.
+        HWND update = make(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, S(14), clientH - S(176), S(kSidebarWidthPx - 28), S(36), IDC_UPDATE, -1);
+        ShowWindow(update, SW_HIDE);
+        const std::wstring versionText = Utf8ToWide(std::string("v") + MICMIX_VERSION + "\nby dabinuss & DatMayo");
+        make(L"STATIC", versionText.c_str(), 0, S(20), clientH - S(84), S(kSidebarWidthPx - 30), S(38), IDC_VERSION, -1);
+        make(L"STATIC", L"github.com/dabinuss/MicMix", SS_NOTIFY, S(20), clientH - S(44), S(kSidebarWidthPx - 30), S(18), IDC_REPO_LINK, -1);
 
-        CreateWindowW(L"STATIC", L"MicMix", WS_CHILD | WS_VISIBLE, titleX, titleY, titleW, titleH, hwnd, reinterpret_cast<HMENU>(IDC_TITLE), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Configure MicMix and route one audio source to your mic output", WS_CHILD | WS_VISIBLE, contentLeft, S(43), headerMetaX - contentLeft - S(8), S(24), hwnd, reinterpret_cast<HMENU>(IDC_SUBTITLE), nullptr, nullptr);
-        CreateWindowW(L"STATIC", versionText.c_str(), WS_CHILD | WS_VISIBLE | SS_RIGHT, headerMetaX, S(18), headerMetaW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_VERSION), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"github.com/dabinuss/MicMix", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_NOTIFY, headerMetaX, S(36), headerMetaW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_REPO_LINK), nullptr, nullptr);
+        // Status card (all pages) ---------------------------------------------------
+        g_rcHeaderBadge = { cx0, S(78), cx1, S(150) };
+        make(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(140), centerY(g_rcHeaderBadge, S(30)), S(140), S(30), IDC_POWER, -1);
+        // "Always send" shortcut, shown by UpdateStatusCardText() when music only goes out while talking.
+        HWND statusAction = make(L"BUTTON", Tr(Str::ActionAlwaysSend), WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(290), centerY(g_rcHeaderBadge, S(32)), S(140), S(32), IDC_STATUS_ACTION, -1);
+        ShowWindow(statusAction, SW_HIDE);
+        g_statusActionVisible = false;
 
-        CreateWindowW(L"BUTTON", L"Enable MicMix", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, contentLeft, S(108), actionButtonW, S(34), hwnd, reinterpret_cast<HMENU>(IDC_START), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Disable MicMix", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, contentLeft + actionButtonW + controlGap, S(108), actionButtonW, S(34), hwnd, reinterpret_cast<HMENU>(IDC_STOP), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Restart Source", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, contentLeft + (actionButtonW + controlGap) * 2, S(108), actionButtonW, S(34), hwnd, reinterpret_cast<HMENU>(IDC_SAVE), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Monitor Mix: Off", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, contentLeft + (actionButtonW + controlGap) * 3, S(108), monitorButtonW, S(34), hwnd, reinterpret_cast<HMENU>(IDC_MONITOR), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Only while connected", WS_CHILD | WS_VISIBLE, contentLeft + (actionButtonW + controlGap) * 3, S(108) + hintTopOffset, S(162), S(18), hwnd, reinterpret_cast<HMENU>(IDC_MONITOR_HINT), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Auto-enable when TeamSpeak starts", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, contentLeft, S(170), S(320), S(28), hwnd, reinterpret_cast<HMENU>(IDC_AUTOSTART), nullptr, nullptr);
-
-        CreateWindowW(L"STATIC", L"Audio Source", WS_CHILD | WS_VISIBLE, labelX, S(252), S(130), S(24), hwnd, nullptr, nullptr, nullptr);
-        HWND source = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, fieldX, S(248), sourceW, S(360), hwnd, reinterpret_cast<HMENU>(IDC_SOURCE), nullptr, nullptr);
+        // Source page -----------------------------------------------------------------
+        const int fieldX = cx0 + S(250);
+        beginCard(S(166));
+        RECT r = addRow(kPageSource, 64, Str::RowAudioSource, static_cast<int>(Str::RowAudioSourceSub), fieldX - S(12));
+        const int refreshW = S(110);
+        HWND source = make(L"COMBOBOX", L"", WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, fieldX, centerY(r, S(30)), cx1 - pad - refreshW - S(8) - fieldX, S(360), IDC_SOURCE, kPageSource);
         SendMessageW(source, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(24));
-        SendMessageW(source, CB_SETITEMHEIGHT, 0, S(22));
-        SendMessageW(source, CB_SETMINVISIBLE, 18, 0);
-        CreateWindowW(L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, fieldX + sourceW + controlGap, S(248), refreshButtonW, S(30), hwnd, reinterpret_cast<HMENU>(IDC_RESCAN), nullptr, nullptr);
-
-        CreateWindowW(L"STATIC", L"Audio Output (Mic)", WS_CHILD | WS_VISIBLE, labelX, S(296), S(140), S(24), hwnd, nullptr, nullptr, nullptr);
-        HWND mic = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST, fieldX, S(292), micComboW, S(240), hwnd, reinterpret_cast<HMENU>(IDC_MIC_DEVICE), nullptr, nullptr);
+        SendMessageW(source, CB_SETITEMHEIGHT, 0, S(24));
+        SendMessageW(source, CB_SETMINVISIBLE, 14, 0);
+        make(L"BUTTON", Tr(Str::Refresh), WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - refreshW, centerY(r, S(32)), refreshW, S(32), IDC_RESCAN, kPageSource);
+        r = addRow(kPageSource, 64, Str::RowMicrophone, static_cast<int>(Str::RowMicrophoneSub), fieldX - S(12));
+        HWND mic = make(L"COMBOBOX", L"", WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, fieldX, centerY(r, S(30)), cx1 - pad - fieldX, S(260), IDC_MIC_DEVICE, kPageSource);
         SendMessageW(mic, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(24));
-        SendMessageW(mic, CB_SETITEMHEIGHT, 0, S(22));
+        SendMessageW(mic, CB_SETITEMHEIGHT, 0, S(24));
         SendMessageW(mic, CB_SETMINVISIBLE, 12, 0);
+        r = addRow(kPageSource, 64, Str::RowAutostart, static_cast<int>(Str::RowAutostartSub));
+        make(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(48), centerY(r, S(30)), S(48), S(30), IDC_AUTOSTART, kPageSource);
+        r = addRow(kPageSource, 64, Str::RowRestart, static_cast<int>(Str::RowRestartSub), cx1 - pad - S(130) - S(12));
+        make(L"BUTTON", Tr(Str::Restart), WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(130), centerY(r, S(32)), S(130), S(32), IDC_SAVE, kPageSource);
+        endCard(kPageSource);
 
-        CreateWindowW(L"STATIC", L"Music Volume", WS_CHILD | WS_VISIBLE, labelX, S(388), S(130), S(24), hwnd, nullptr, nullptr, nullptr);
-        HWND gain = CreateWindowW(
-            TRACKBAR_CLASSW,
-            L"",
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TBS_AUTOTICKS,
-            fieldX - gainSliderLeftNudge,
-            S(384),
-            gainSliderW + gainSliderLeftNudge,
-            S(30),
-            hwnd,
-            reinterpret_cast<HMENU>(IDC_GAIN),
-            nullptr,
-            nullptr);
+        // Mix page --------------------------------------------------------------------
+        beginCard(S(166));
+        r = addRow(kPageMix, 72, Str::RowVolume, static_cast<int>(Str::RowVolumeSub), fieldX - S(12));
+        HWND gain = make(TRACKBAR_CLASSW, L"", WS_CLIPSIBLINGS | WS_TABSTOP, fieldX, centerY(r, S(30)), cx1 - pad - S(90) - fieldX, S(30), IDC_GAIN, kPageMix);
         SendMessageW(gain, TBM_SETRANGE, TRUE, MAKELONG(0, kMusicGainSliderMax));
-        SendMessageW(gain, TBM_SETTICFREQ, 20, 0);
         SendMessageW(gain, TBM_SETPAGESIZE, 0, 10);
         SendMessageW(gain, TBM_SETLINESIZE, 0, 1);
-        SendMessageW(gain, TBM_SETTHUMBLENGTH, static_cast<WPARAM>(S(18)), 0);
         SendMessageW(gain, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);
-        CreateWindowW(L"STATIC", L"-15.0 dB", WS_CHILD | WS_VISIBLE, valueTextX, S(388), S(102), S(24), hwnd, reinterpret_cast<HMENU>(IDC_GAIN_VALUE), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Max is -2 dB to reduce clipping risk", WS_CHILD | WS_VISIBLE, fieldX, S(414), S(330), S(20), hwnd, reinterpret_cast<HMENU>(IDC_GAIN_HINT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Music Meter", WS_CHILD | WS_VISIBLE, labelX, S(438), S(130), S(24), hwnd, nullptr, nullptr, nullptr);
-        g_rcMeter = { fieldX, S(436), fieldX + meterW, S(436) + S(28) };
-        g_rcMusicClip = { fieldX, S(466), fieldX + meterW, S(466) + S(12) };
-        CreateWindowW(L"STATIC", L"No signal", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, statusTextX, S(438), statusTextW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_METER_TEXT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"CLIP Events: 0", WS_CHILD | WS_VISIBLE, statusTextX, S(466), statusTextW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_MUSIC_CLIP_EVENTS), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Send music when mic is silent", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, fieldX, S(480), forceTxToggleW, S(28), hwnd, reinterpret_cast<HMENU>(IDC_FORCE_TX), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Mute mic input", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, fieldX, S(512), muteToggleW, S(28), hwnd, reinterpret_cast<HMENU>(IDC_MIC_INPUT_MUTE), nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Mute music", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP, muteMusicToggleX, S(512), muteToggleW, S(28), hwnd, reinterpret_cast<HMENU>(IDC_MUTE), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Music keeps sending even when you are not speaking", WS_CHILD | WS_VISIBLE, fieldX, S(544), S(360), S(18), hwnd, reinterpret_cast<HMENU>(IDC_FORCE_TX_HINT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Mic Meter", WS_CHILD | WS_VISIBLE, labelX, S(568), S(130), S(24), hwnd, nullptr, nullptr, nullptr);
-        g_rcMicMeter = { fieldX, S(566), fieldX + meterW, S(566) + S(28) };
-        g_rcMicClip = { fieldX, S(596), fieldX + meterW, S(596) + S(12) };
-        CreateWindowW(L"STATIC", L"No signal", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, statusTextX, S(568), statusTextW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_MIC_METER_TEXT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"CLIP Events: 0", WS_CHILD | WS_VISIBLE, statusTextX, S(596), statusTextW, S(18), hwnd, reinterpret_cast<HMENU>(IDC_MIC_CLIP_EVENTS), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Only while connected", WS_CHILD | WS_VISIBLE, fieldX, S(610), S(180), S(18), hwnd, reinterpret_cast<HMENU>(IDC_MIC_METER_HINT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Music Mute Hotkey", WS_CHILD | WS_VISIBLE, labelX, S(632), S(150), S(24), hwnd, nullptr, nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Set...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, fieldX, S(628), S(160), S(30), hwnd, reinterpret_cast<HMENU>(IDC_MUTE_HOTKEY_SET), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Current: Not set", WS_CHILD | WS_VISIBLE, fieldX + S(172), S(632), S(290), S(24), hwnd, reinterpret_cast<HMENU>(IDC_MUTE_HOTKEY_TEXT), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Mic Input Mute Hotkey", WS_CHILD | WS_VISIBLE, labelX, S(666), S(160), S(24), hwnd, nullptr, nullptr, nullptr);
-        CreateWindowW(L"BUTTON", L"Set...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, fieldX, S(662), S(160), S(30), hwnd, reinterpret_cast<HMENU>(IDC_MIC_INPUT_HOTKEY_SET), nullptr, nullptr);
-        CreateWindowW(L"STATIC", L"Current: Not set", WS_CHILD | WS_VISIBLE, fieldX + S(172), S(666), S(290), S(24), hwnd, reinterpret_cast<HMENU>(IDC_MIC_INPUT_HOTKEY_TEXT), nullptr, nullptr);
+        make(L"STATIC", L"-15.0 dB", SS_RIGHT, cx1 - pad - S(80), centerY(r, S(20)), S(80), S(20), IDC_GAIN_VALUE, kPageMix);
 
+        const int meterX = cx0 + S(200);
+        const int meterTextW = S(128);
+        const int meterRight = cx1 - pad - meterTextW - S(10);
+        r = addRow(kPageMix, 76, Str::RowMusicLevel, static_cast<int>(Str::RowMusicLevelSub), meterX - S(12));
+        g_rcMeter = { meterX, r.top + S(14), meterRight, r.top + S(40) };
+        g_rcMusicClip = { meterX, r.top + S(46), meterRight, r.top + S(58) };
+        make(L"STATIC", Tr(Str::NoSignal), SS_ENDELLIPSIS, cx1 - pad - meterTextW, r.top + S(17), meterTextW, S(18), IDC_METER_TEXT, kPageMix);
+        make(L"STATIC", L"", 0, cx1 - pad - meterTextW, r.top + S(44), meterTextW, S(16), IDC_MUSIC_CLIP_EVENTS, kPageMix);
+        r = addRow(kPageMix, 76, Str::RowMicLevel, static_cast<int>(Str::RowMicLevelSub), meterX - S(12));
+        g_rcMicMeter = { meterX, r.top + S(14), meterRight, r.top + S(40) };
+        g_rcMicClip = { meterX, r.top + S(46), meterRight, r.top + S(58) };
+        make(L"STATIC", Tr(Str::NoSignal), SS_ENDELLIPSIS, cx1 - pad - meterTextW, r.top + S(17), meterTextW, S(18), IDC_MIC_METER_TEXT, kPageMix);
+        make(L"STATIC", L"", 0, cx1 - pad - meterTextW, r.top + S(44), meterTextW, S(16), IDC_MIC_CLIP_EVENTS, kPageMix);
+        r = addRow(kPageMix, 64, Str::RowForceTx, static_cast<int>(Str::RowForceTxSub));
+        make(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(48), centerY(r, S(30)), S(48), S(30), IDC_FORCE_TX, kPageMix);
+        endCard(kPageMix);
+        make(L"BUTTON", Tr(Str::MonitorOff), WS_TABSTOP | BS_OWNERDRAW, cx0, y, S(170), S(32), IDC_MONITOR, kPageMix);
+        make(L"BUTTON", Tr(Str::MuteMic), WS_TABSTOP | BS_OWNERDRAW, cx1 - S(160), y, S(160), S(32), IDC_MIC_INPUT_MUTE, kPageMix);
+        make(L"BUTTON", Tr(Str::MuteMusic), WS_TABSTOP | BS_OWNERDRAW, cx1 - S(160) - S(16) - S(170), y, S(170), S(32), IDC_MUTE, kPageMix);
+
+        // Hotkeys page ----------------------------------------------------------------
+        beginCard(S(166));
+        r = addRow(kPageHotkeys, 64, Str::MuteMusic, kTextFromControl);
+        make(L"STATIC", L"", SS_ENDELLIPSIS, r.left + pad, r.top + S(33), S(380), S(18), IDC_MUTE_HOTKEY_TEXT, kPageHotkeys);
+        make(L"BUTTON", Tr(Str::HotkeySet), WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(110), centerY(r, S(32)), S(110), S(32), IDC_MUTE_HOTKEY_SET, kPageHotkeys);
+        r = addRow(kPageHotkeys, 64, Str::MuteMic, kTextFromControl);
+        make(L"STATIC", L"", SS_ENDELLIPSIS, r.left + pad, r.top + S(33), S(380), S(18), IDC_MIC_INPUT_HOTKEY_TEXT, kPageHotkeys);
+        make(L"BUTTON", Tr(Str::HotkeySet), WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(110), centerY(r, S(32)), S(110), S(32), IDC_MIC_INPUT_HOTKEY_SET, kPageHotkeys);
+        endCard(kPageHotkeys);
+
+        // Appearance page -------------------------------------------------------------
+        beginCard(S(166));
+        const int themeSegW = S(70);
+        r = addRow(kPageAppearance, 72, Str::RowTheme, static_cast<int>(Str::RowThemeSub), cx1 - pad - (themeSegW * 3) - S(12));
+        const int themeSegH = S(32);
+        const int themeSegX = cx1 - pad - (themeSegW * 3);
+        const int themeSegY = centerY(r, themeSegH);
+        g_rcThemeSegment = { themeSegX, themeSegY, themeSegX + (themeSegW * 3), themeSegY + themeSegH };
+        make(L"BUTTON", Tr(Str::ThemeSystem), WS_TABSTOP | BS_OWNERDRAW, themeSegX, themeSegY, themeSegW, themeSegH, IDC_THEME_SYSTEM, kPageAppearance);
+        make(L"BUTTON", Tr(Str::ThemeLight), WS_TABSTOP | BS_OWNERDRAW, themeSegX + themeSegW, themeSegY, themeSegW, themeSegH, IDC_THEME_LIGHT, kPageAppearance);
+        make(L"BUTTON", Tr(Str::ThemeDark), WS_TABSTOP | BS_OWNERDRAW, themeSegX + (themeSegW * 2), themeSegY, themeSegW, themeSegH, IDC_THEME_DARK, kPageAppearance);
+        const int langW = S(240);
+        r = addRow(kPageAppearance, 72, Str::RowLanguage, static_cast<int>(Str::RowLanguageSub), cx1 - pad - langW - S(12));
+        HWND lang = make(L"COMBOBOX", L"", WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, cx1 - pad - langW, centerY(r, S(30)), langW, S(360), IDC_LANGUAGE, kPageAppearance);
+        SendMessageW(lang, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), S(24));
+        SendMessageW(lang, CB_SETITEMHEIGHT, 0, S(24));
+        SendMessageW(lang, CB_SETMINVISIBLE, 14, 0);
+        PopulateLanguageCombo(hwnd);
+        r = addRow(kPageAppearance, 64, Str::RowUpdateCheck, static_cast<int>(Str::RowUpdateCheckSub));
+        make(L"BUTTON", L"", WS_TABSTOP | BS_OWNERDRAW, cx1 - pad - S(48), centerY(r, S(30)), S(48), S(30), IDC_UPDATE_CHECK, kPageAppearance);
+        endCard(kPageAppearance);
+
+        // Diagnostics page ------------------------------------------------------------
+        beginCard(S(166));
+        r = addRow(kPageDiagnostics, 132, Str::RowLiveStatus, kTextFromControl);
+        g_rcStatus = { r.left + pad, r.top + S(42), r.right - pad, r.bottom - S(14) };
+        endCard(kPageDiagnostics);
+
+        ApplyWindowFrameTheme(hwnd);
         ApplyControlTheme(hwnd);
+        InstallButtonHoverTracking(hwnd);
         ApplyFonts(hwnd);
+        ShowPage(hwnd, g_page, false);
         PopulateCombos(hwnd);
         LoadSettings(hwnd);
+        ShowUpdateHint(hwnd);
         RequestSourceRefresh(hwnd, true);
         UpdateMonitorButton(hwnd);
         SendMessageW(hwnd, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);
@@ -1943,7 +2076,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (reinterpret_cast<HWND>(lParam) == GetDlgItem(hwnd, IDC_GAIN)) {
             SendMessageW(GetDlgItem(hwnd, IDC_GAIN), WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);
             UpdateGainLabel(hwnd);
-            InvalidateRect(GetDlgItem(hwnd, IDC_GAIN_HINT), nullptr, TRUE);
+            // Repaint the whole slider so the accent fill follows the thumb on large jumps.
+            InvalidateRect(GetDlgItem(hwnd, IDC_GAIN), nullptr, FALSE);
+            SyncMiniFromMain();
             ApplyLiveSettings(hwnd, false, false);
         }
         return 0;
@@ -1952,7 +2087,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!mis) {
             return FALSE;
         }
-        if (mis->CtlID == IDC_SOURCE) {
+        if (mis->CtlID == IDC_SOURCE || mis->CtlID == IDC_MIC_DEVICE || mis->CtlID == IDC_LANGUAGE) {
             mis->itemHeight = static_cast<UINT>(S(24));
             return TRUE;
         }
@@ -1963,16 +2098,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!dis) {
             return FALSE;
         }
-        if (dis->CtlID == IDC_SOURCE) {
-            DrawSourceComboItem(dis);
+        if (dis->CtlType == ODT_BUTTON) {
+            DrawItemBuffered(dis, [hwnd](const DRAWITEMSTRUCT* d) { DispatchMainDrawItem(hwnd, d); });
             return TRUE;
         }
-        if (dis->CtlID == IDC_AUTOSTART || dis->CtlID == IDC_FORCE_TX ||
-            dis->CtlID == IDC_MIC_INPUT_MUTE || dis->CtlID == IDC_MUTE) {
-            DrawOwnerCheckbox(dis);
-            return TRUE;
-        }
-        return FALSE;
+        return DispatchMainDrawItem(hwnd, dis) ? TRUE : FALSE;
     }
     case WM_NOTIFY: {
         auto* hdr = reinterpret_cast<NMHDR*>(lParam);
@@ -2008,7 +2138,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             const uint64_t nextSeq = g_sourceRefreshSeq.fetch_add(1, std::memory_order_acq_rel) + 1ULL;
             g_sourceRefreshInFlight.store(true, std::memory_order_release);
             g_sourceRefreshActiveSeq.store(nextSeq, std::memory_order_release);
-            SetStatusText(hwnd, L"Refreshing source list...");
+            SetStatusText(hwnd, Tr(Str::RefreshingSources));
             if (!StartSourceRefreshWorker(hwnd, nextSeq)) {
                 g_sourceRefreshInFlight.store(false, std::memory_order_release);
                 g_sourceRefreshActiveSeq.store(0, std::memory_order_release);
@@ -2016,7 +2146,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (refreshBtn) {
                     EnableWindow(refreshBtn, TRUE);
                 }
-                SetStatusText(hwnd, L"Refresh failed to start");
+                SetStatusText(hwnd, Tr(Str::RefreshFailed));
             }
             return 0;
         }
@@ -2028,12 +2158,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         UpdateStatus(hwnd);
         return 0;
     }
+    case WM_DPICHANGED:
+        ApplyDpi(hwnd, HIWORD(wParam), reinterpret_cast<const RECT*>(lParam));
+        return 0;
+    case kMsgUpdateFound:
+        ShowUpdateHint(hwnd);
+        return 0;
+    case kMsgShowUi:
+        if (g_miniMode.load(std::memory_order_acquire) && g_miniHwnd) {
+            ShowWindow(g_miniHwnd, SW_SHOWNORMAL);
+            SetForegroundWindow(g_miniHwnd);
+        } else {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        return 0;
     case WM_TIMER:
         if (wParam == kTimerDebouncedSave) {
             FlushDebouncedSettingsSave(hwnd);
             return 0;
         }
         if (wParam == kTimerStatusUpdate) {
+            // Nothing on screen (minimized or hidden): poll slowly and skip all UI work.
+            const bool mainShown = IsWindowVisible(hwnd) != FALSE && IsIconic(hwnd) == FALSE;
+            const bool miniShown = g_miniHwnd && IsWindowVisible(g_miniHwnd) != FALSE && IsIconic(g_miniHwnd) == FALSE;
+            if (!mainShown && !miniShown) {
+                if (!g_statusTimerIdle) {
+                    g_statusTimerIdle = true;
+                    SetTimer(hwnd, kTimerStatusUpdate, kStatusTimerIdleMs, nullptr);
+                }
+                return 0;
+            }
+            if (g_statusTimerIdle) {
+                g_statusTimerIdle = false;
+                SetTimer(hwnd, kTimerStatusUpdate, kStatusTimerIntervalMs, nullptr);
+            }
             const int tick = ++g_hotkeyRefreshTick;
             if ((tick % kHotkeyLabelRefreshEveryTicks) == 0) {
                 UpdateHotkeyLabels(hwnd);
@@ -2079,7 +2238,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 IsHotkeyConflict(mods, vk, g_micInputMuteHotkeyModifiers, g_micInputMuteHotkeyVk)) {
                 EndHotkeyCapture(hwnd, false);
                 MessageBeep(MB_ICONWARNING);
-                SetStatusText(hwnd, L"Hotkey conflict: already assigned to Mic Input Mute.");
+                SetStatusText(hwnd, Tr(Str::HotkeyConflictMic));
                 UpdateHotkeyLabels(hwnd);
                 return 0;
             }
@@ -2087,7 +2246,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 IsHotkeyConflict(mods, vk, g_muteHotkeyModifiers, g_muteHotkeyVk)) {
                 EndHotkeyCapture(hwnd, false);
                 MessageBeep(MB_ICONWARNING);
-                SetStatusText(hwnd, L"Hotkey conflict: already assigned to Music Mute.");
+                SetStatusText(hwnd, Tr(Str::HotkeyConflictMusic));
                 UpdateHotkeyLabels(hwnd);
                 return 0;
             }
@@ -2106,11 +2265,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE && IsCapturingHotkey()) {
             EndHotkeyCapture(hwnd);
-            SetStatusText(hwnd, L"Hotkey capture cancelled.");
+            SetStatusText(hwnd, Tr(Str::HotkeyCancelled));
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     case WM_COMMAND:
+        if (IsNavControlId(LOWORD(wParam)) && HIWORD(wParam) == BN_CLICKED) {
+            ShowPage(hwnd, LOWORD(wParam) - IDC_NAV_FIRST, true);
+            return 0;
+        }
         switch (LOWORD(wParam)) {
         case IDC_REPO_LINK:
             if (HIWORD(wParam) == STN_CLICKED) {
@@ -2121,14 +2284,41 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case IDC_RESCAN:
             RequestSourceRefresh(hwnd, true);
             return 0;
-        case IDC_START:
-            MicMixApp::Instance().StartSource();
-            UpdateStatus(hwnd);
-            return 0;
-        case IDC_STOP:
-            MicMixApp::Instance().StopSource();
-            UpdateStatus(hwnd);
-            return 0;
+        case IDC_THEME_SYSTEM:
+        case IDC_THEME_LIGHT:
+        case IDC_THEME_DARK:
+            if (HIWORD(wParam) == BN_CLICKED) {
+                SetThemeMode(hwnd, ThemeModeForControlId(LOWORD(wParam)));
+                for (int id : { IDC_THEME_SYSTEM, IDC_THEME_LIGHT, IDC_THEME_DARK }) {
+                    InvalidateRect(GetDlgItem(hwnd, id), nullptr, FALSE);
+                }
+                return 0;
+            }
+            break;
+        case IDC_POWER:
+            if (HIWORD(wParam) == BN_CLICKED) {
+                TogglePower(hwnd);
+                return 0;
+            }
+            break;
+        case IDC_STATUS_ACTION:
+            if (HIWORD(wParam) == BN_CLICKED) {
+                SetForceTxFromUi(hwnd, true);
+                return 0;
+            }
+            break;
+        case IDC_OPEN_MINI:
+            if (HIWORD(wParam) == BN_CLICKED) {
+                EnterMiniMode(hwnd);
+                return 0;
+            }
+            break;
+        case IDC_UPDATE:
+            if (HIWORD(wParam) == BN_CLICKED) {
+                OpenUpdatePage(hwnd);
+                return 0;
+            }
+            break;
         case IDC_SAVE:
             ApplyLiveSettings(hwnd, false, true);
             MicMixApp::Instance().StopSource();
@@ -2155,6 +2345,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         case IDC_SOURCE:
+            if (HIWORD(wParam) == CBN_DROPDOWN || HIWORD(wParam) == CBN_CLOSEUP) {
+                InvalidateRect(reinterpret_cast<HWND>(lParam), nullptr, FALSE);
+                return 0;
+            }
             if (HIWORD(wParam) == CBN_SELCHANGE) {
                 const int sourceSel = static_cast<int>(SendMessageW(GetDlgItem(hwnd, IDC_SOURCE), CB_GETCURSEL, 0, 0));
                 const LRESULT data = SendMessageW(GetDlgItem(hwnd, IDC_SOURCE), CB_GETITEMDATA, static_cast<WPARAM>(sourceSel), 0);
@@ -2169,7 +2363,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case IDC_LANGUAGE:
+            if (HIWORD(wParam) == CBN_DROPDOWN || HIWORD(wParam) == CBN_CLOSEUP) {
+                InvalidateRect(reinterpret_cast<HWND>(lParam), nullptr, FALSE);
+                return 0;
+            }
+            if (HIWORD(wParam) == CBN_SELCHANGE) {
+                HWND combo = reinterpret_cast<HWND>(lParam);
+                const int sel = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+                const LRESULT data = SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(sel), 0);
+                const auto& langs = I18nLanguages();
+                const std::string code = (data >= 0 && static_cast<size_t>(data) < langs.size()) ? langs[static_cast<size_t>(data)].code : "auto";
+                SetUiLanguage(hwnd, code);
+                return 0;
+            }
+            break;
         case IDC_MIC_DEVICE:
+            if (HIWORD(wParam) == CBN_DROPDOWN || HIWORD(wParam) == CBN_CLOSEUP) {
+                InvalidateRect(reinterpret_cast<HWND>(lParam), nullptr, FALSE);
+                return 0;
+            }
             if (HIWORD(wParam) == CBN_SELCHANGE) {
                 ApplyLiveSettings(hwnd, false);
                 return 0;
@@ -2179,6 +2392,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case IDC_MIC_INPUT_MUTE:
         case IDC_MUTE:
         case IDC_AUTOSTART:
+        case IDC_UPDATE_CHECK:
             if (HIWORD(wParam) == BN_CLICKED) {
                 const int id = LOWORD(wParam);
                 if ((id == IDC_MIC_INPUT_MUTE || id == IDC_MUTE) &&
@@ -2190,6 +2404,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
                 }
                 ApplyLiveSettings(hwnd, false);
+                if (id == IDC_UPDATE_CHECK) {
+                    if (GetOwnerCheckboxValue(IDC_UPDATE_CHECK)) {
+                        StartUpdateCheck();
+                    }
+                    ShowUpdateHint(hwnd);
+                }
                 return 0;
             }
             break;
@@ -2201,26 +2421,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         HDC hdc = reinterpret_cast<HDC>(wParam);
         HWND ctl = reinterpret_cast<HWND>(lParam);
         const int id = GetDlgCtrlID(ctl);
-        RECT rc{};
-        GetWindowRect(ctl, &rc);
-        MapWindowPoints(nullptr, hwnd, reinterpret_cast<LPPOINT>(&rc), 2);
-        POINT pt{ rc.left, rc.top };
-        const bool inCard = PtInRect(&g_rcSource, pt) || PtInRect(&g_rcMix, pt) || PtInRect(&g_rcSession, pt);
+        const COLORREF surface = SurfaceColorForControl(ctl);
         SetBkMode(hdc, TRANSPARENT);
-        if (id == IDC_TITLE) {
-            SetTextColor(hdc, g_theme.text);
-        } else if (id == IDC_SUBTITLE || id == IDC_VERSION) {
-            SetTextColor(hdc, g_theme.muted);
-        } else if (id == IDC_REPO_LINK) {
-            SetTextColor(hdc, RGB(25, 100, 200));
-        } else if (id == IDC_MONITOR_HINT || id == IDC_MIC_METER_HINT || id == IDC_GAIN_HINT || id == IDC_FORCE_TX_HINT ||
-                   id == IDC_MUSIC_CLIP_EVENTS || id == IDC_MIC_CLIP_EVENTS) {
+        SetBkColor(hdc, surface);
+        if (id == IDC_REPO_LINK) {
+            SetTextColor(hdc, g_theme.link);
+        } else if (id == IDC_VERSION || id == IDC_MUSIC_CLIP_EVENTS || id == IDC_MIC_CLIP_EVENTS ||
+                   id == IDC_MUTE_HOTKEY_TEXT || id == IDC_MIC_INPUT_HOTKEY_TEXT ||
+                   id == IDC_METER_TEXT || id == IDC_MIC_METER_TEXT) {
             SetTextColor(hdc, g_theme.muted);
         } else {
             SetTextColor(hdc, g_theme.text);
         }
-        return reinterpret_cast<INT_PTR>(inCard ? g_brushCard : g_brushBg);
+        return reinterpret_cast<INT_PTR>(SurfaceBrushForColor(surface));
     }
+    case WM_CTLCOLORBTN:
+        // Owner-drawn buttons erase with this brush before WM_DRAWITEM; match their surface.
+        return reinterpret_cast<INT_PTR>(SurfaceBrushForColor(SurfaceColorForControl(reinterpret_cast<HWND>(lParam))));
+    case WM_CTLCOLORLISTBOX: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, g_theme.text);
+        SetBkColor(hdc, g_theme.inputBg);
+        return reinterpret_cast<INT_PTR>(g_brushInput);
+    }
+    case WM_SETTINGCHANGE:
+        if (g_themeMode == UiThemeMode::System && lParam != 0 &&
+            lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0) {
+            ApplyTheme(hwnd);
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     case WM_SETCURSOR: {
         const HWND target = reinterpret_cast<HWND>(wParam);
         const UINT hit = LOWORD(lParam);
@@ -2249,81 +2478,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RECT clientRc{};
         GetClientRect(hwnd, &clientRc);
 
-        HDC paintDc = hdc;
-        HDC memDc = nullptr;
-        HBITMAP memBmp = nullptr;
-        HGDIOBJ oldBmp = nullptr;
-        bool bufferedPaint = false;
         const int clientW = std::max(0, static_cast<int>(clientRc.right - clientRc.left));
         const int clientH = std::max(0, static_cast<int>(clientRc.bottom - clientRc.top));
-        if (clientW > 0 && clientH > 0) {
-            memDc = CreateCompatibleDC(hdc);
-            if (memDc) {
-                memBmp = CreateCompatibleBitmap(hdc, clientW, clientH);
-                if (memBmp) {
-                    oldBmp = SelectObject(memDc, memBmp);
-                    paintDc = memDc;
-                    bufferedPaint = true;
-                } else {
-                    DeleteDC(memDc);
-                    memDc = nullptr;
-                }
-            }
-        }
-
-        const RECT bgFillRc = bufferedPaint ? clientRc : ps.rcPaint;
-        FillRect(paintDc, &bgFillRc, g_brushBg);
-
-        RECT accent{ S(0), S(0), S(kClientWidthPx), S(4) };
-        HBRUSH accentBrush = CreateSolidBrush(g_theme.accent);
-        FillRect(paintDc, &accent, accentBrush);
-        DeleteObject(accentBrush);
-        DrawHeaderStatusBadge(paintDc);
-
-        DrawCard(paintDc, g_rcSource);
-        DrawCard(paintDc, g_rcMix);
-        DrawCard(paintDc, g_rcSession);
-        DrawLevelMeter(paintDc, g_rcMeter, IsMusicMeterActive(g_lastTelemetry), g_meterVisualDb, g_meterHoldDb);
-        DrawLevelMeter(paintDc, g_rcMicMeter, g_lastTelemetry.micRmsDbfs > -119.0f, g_micMeterVisualDb, g_micMeterHoldDb);
-        const float shownMusicPeak = (g_lastTelemetry.musicSendPeakDbfs > -119.0f) ? g_lastTelemetry.musicSendPeakDbfs : g_lastTelemetry.musicPeakDbfs;
-        DrawClipStrip(
-            paintDc, g_rcMusicClip, ClipDangerUnitFromDb(shownMusicPeak),
-            g_lastTelemetry.sourceClipRecent);
-        DrawClipStrip(
-            paintDc, g_rcMicClip, ClipDangerUnitFromDb(g_lastTelemetry.micPeakDbfs),
-            g_lastTelemetry.micClipRecent);
-
-        SetBkMode(paintDc, TRANSPARENT);
-        SetTextColor(paintDc, g_theme.muted);
-        SelectObject(paintDc, g_fontSmall);
-        const wchar_t* h1 = L"MICMIX SETTINGS";
-        const wchar_t* h2 = L"AUDIO ROUTING";
-        const wchar_t* h3 = L"MIX BEHAVIOR";
-        TextOutW(paintDc, S(36), S(86), h1, lstrlenW(h1));
-        TextOutW(paintDc, S(36), S(226), h2, lstrlenW(h2));
-        TextOutW(paintDc, S(36), S(358), h3, lstrlenW(h3));
-
-        SetBkMode(paintDc, TRANSPARENT);
-        SetTextColor(paintDc, RGB(40, 48, 61));
-        HGDIOBJ oldStatusFont = SelectObject(paintDc, g_fontMono ? g_fontMono : (g_fontBody ? g_fontBody : GetStockObject(DEFAULT_GUI_FONT)));
-        RECT statusRc = g_rcStatus;
-        DrawTextW(
-            paintDc,
-            g_lastStatusText.empty() ? L"State: Stopped" : g_lastStatusText.c_str(),
-            -1,
-            &statusRc,
-            DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK);
-        SelectObject(paintDc, oldStatusFont);
-
-        if (bufferedPaint) {
-            const int copyW = std::max(0, static_cast<int>(ps.rcPaint.right - ps.rcPaint.left));
-            const int copyH = std::max(0, static_cast<int>(ps.rcPaint.bottom - ps.rcPaint.top));
-            if (copyW > 0 && copyH > 0) {
-                BitBlt(hdc, ps.rcPaint.left, ps.rcPaint.top, copyW, copyH, memDc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
-            }
-            SelectObject(memDc, oldBmp);
-            DeleteObject(memBmp);
-            DeleteDC(memDc);
+        HDC buffer = g_mainBuffer.Acquire(hdc, clientW, clientH);
+        HDC paintDc = buffer ? buffer : hdc;
+        const int savedDc = SaveDC(paintDc);
+        IntersectClipRect(paintDc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom);
+        PaintMainWindow(paintDc, clientRc, ps.rcPaint);
+        RestoreDC(paintDc, savedDc);
+        if (buffer) {
+            BitBlt(hdc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
+                   buffer, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -2339,6 +2504,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        g_mainBuffer.Release();
+        if (g_miniHwnd) {
+            DestroyWindow(g_miniHwnd);
+            g_miniHwnd = nullptr;
+        }
+        g_miniMode.store(false, std::memory_order_release);
         EndHotkeyCapture(hwnd, false);
         if (MicMixApp::Instance().IsMonitorEnabled()) {
             MicMixApp::Instance().SetMonitorEnabled(false);
@@ -2380,8 +2551,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void WindowThreadMain() {
+    EnablePerMonitorDpiForThread();
     INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
+
+    Gdiplus::GdiplusStartupInput gdiplusInput;
+    g_gdiplusReady = Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr) == Gdiplus::Ok;
+    struct GdiplusScope {
+        ~GdiplusScope() {
+            if (g_gdiplusReady) {
+                Gdiplus::GdiplusShutdown(g_gdiplusToken);
+                g_gdiplusReady = false;
+                g_gdiplusToken = 0;
+            }
+        }
+    } gdiplusScope;
 
     HINSTANCE hInst = GetPluginModuleHandle();
     WNDCLASSEXW wc{};
@@ -2396,23 +2580,23 @@ void WindowThreadMain() {
     UnregisterClassW(wc.lpszClassName, hInst);
     RegisterClassExW(&wc);
 
+    {
+        // Restore mini state before the first window exists.
+        const MicMixSettings initial = MicMixApp::Instance().GetSettings();
+        g_miniPinned = initial.uiMiniPinned;
+        g_miniPosX = initial.uiMiniX;
+        g_miniPosY = initial.uiMiniY;
+    }
+    const SIZE initialSize = WindowSizeForClient(S(kClientWidthPx), S(kClientHeightPx), kMainWindowStyle, g_dpi);
     HWND hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
         L"MicMix Settings",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        kMainWindowStyle,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        []() {
-            RECT rc{ 0, 0, S(kClientWidthPx), S(kClientHeightPx) };
-            AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0);
-            return rc.right - rc.left;
-        }(),
-        []() {
-            RECT rc{ 0, 0, S(kClientWidthPx), S(kClientHeightPx) };
-            AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0);
-            return rc.bottom - rc.top;
-        }(),
+        initialSize.cx,
+        initialSize.cy,
         nullptr,
         nullptr,
         hInst,
@@ -2421,11 +2605,20 @@ void WindowThreadMain() {
         g_running.store(false, std::memory_order_release);
         return;
     }
+    // WM_CREATE laid out the window at its monitor's DPI; size the frame to match.
+    {
+        const SIZE sz = WindowSizeForClient(S(kClientWidthPx), S(kClientHeightPx), kMainWindowStyle, g_dpi);
+        SetWindowPos(hwnd, nullptr, 0, 0, sz.cx, sz.cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    }
     SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON))));
     SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON_SMALL))));
     g_hwnd.store(hwnd, std::memory_order_release);
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    if (MicMixApp::Instance().GetSettings().uiMiniMode) {
+        EnterMiniMode(hwnd);
+    } else {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+    }
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -2443,7 +2636,9 @@ void WindowThreadMain() {
     g_running.store(false, std::memory_order_release);
 }
 
-} // namespace
+} // namespace micmix_ui
+
+using namespace micmix_ui;
 
 SettingsWindowController& SettingsWindowController::Instance() {
     static SettingsWindowController instance;
@@ -2458,12 +2653,14 @@ void SettingsWindowController::Open() {
     if (g_running.load(std::memory_order_acquire)) {
         HWND hwnd = g_hwnd.load(std::memory_order_acquire);
         if (hwnd) {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
+            PostMessageW(hwnd, kMsgShowUi, 0, 0);
         }
         return;
     }
     g_running.store(true, std::memory_order_release);
+    if (MicMixApp::Instance().GetSettings().uiUpdateCheck) {
+        StartUpdateCheck();
+    }
     try {
         g_thread = std::thread(WindowThreadMain);
     } catch (const std::exception& ex) {
@@ -2477,6 +2674,7 @@ void SettingsWindowController::Open() {
 
 void SettingsWindowController::Close() {
     std::lock_guard<std::mutex> lock(g_mutex);
+    StopUpdateCheck();
     if (MicMixApp::Instance().IsMonitorEnabled()) {
         MicMixApp::Instance().SetMonitorEnabled(false);
     }

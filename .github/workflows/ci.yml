@@ -3,8 +3,9 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - "**"
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,32 +16,23 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Fetch third-party dependencies
+      - name: Build, test and package
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Path "third_party" -Force | Out-Null
+        run: ./scripts/build.ps1 -Configuration Release
 
-          if (-not (Test-Path "third_party/ts3_sdk/include/ts3_functions.h")) {
-            git clone https://github.com/teamspeak/ts3client-pluginsdk.git third_party/ts3_sdk
-            git -C third_party/ts3_sdk checkout 4aa90a53aa150cbf81e13bc97e68c0431b26499f
-          }
+      - name: Upload plugin package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: MicMix-${{ github.sha }}
+          path: dist/*.ts3_plugin
+          if-no-files-found: error
+          retention-days: 14
 
-          if (-not (Test-Path "third_party/speexdsp/libspeexdsp/resample.c")) {
-            git clone https://github.com/xiph/speexdsp.git third_party/speexdsp
-            git -C third_party/speexdsp checkout 7a158783df74efe7c2d1c6ee8363c1e695c71226
-          }
-
-      - name: Configure CMake
+      - name: Release dry run
         shell: pwsh
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-
-      - name: Build (Release)
-        shell: pwsh
-        run: cmake --build build --config Release
-
-      - name: Run tests (Release)
-        shell: pwsh
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ./scripts/release.ps1 -DryRun

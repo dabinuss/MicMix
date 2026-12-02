@@ -45,6 +45,9 @@ constexpr int  kVoiceTxPollMs = 40;
 constexpr uint64_t kTalkEventFreshMs = 450ULL;
 constexpr uint64_t kForceTxMusicWindowMs = 6000ULL;
 constexpr uint64_t kVoiceTxReapplyMs = 12000ULL;
+// Between full re-applies, check this often whether TeamSpeak switched voice activation
+// or the input back on (it does on some profile and hotkey events).
+constexpr uint64_t kVoiceTxVerifyMs = 250ULL;
 constexpr uint64_t kCaptureWatchdogSilenceMs = 4500ULL;
 constexpr uint64_t kCaptureWatchdogCooldownMs = 12000ULL;
 constexpr uint64_t kMusicMetaUpdateMinIntervalMs = 2000ULL;
@@ -575,6 +578,24 @@ void SanitizeSettings(MicMixSettings& s) {
     if (s.micGateMode != MicGateMode::AutoTs && s.micGateMode != MicGateMode::Custom) {
         s.micGateMode = MicGateMode::AutoTs;
     }
+    if (s.uiThemeMode != UiThemeMode::System && s.uiThemeMode != UiThemeMode::Light && s.uiThemeMode != UiThemeMode::Dark) {
+        s.uiThemeMode = UiThemeMode::System;
+    }
+    // A position only makes sense as a pair within the virtual desktop range.
+    const auto posValid = [](int v) { return v > -30000 && v < 30000; };
+    if (!posValid(s.uiMiniX) || !posValid(s.uiMiniY)) {
+        s.uiMiniX = kUiPosUnset;
+        s.uiMiniY = kUiPosUnset;
+    }
+    // "auto" or a 2-3 letter language code; the UI falls back to "auto" for unknown codes.
+    for (char& c : s.uiLanguage) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const bool langCode = (s.uiLanguage.size() == 2 || s.uiLanguage.size() == 3) &&
+        std::all_of(s.uiLanguage.begin(), s.uiLanguage.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+    if (s.uiLanguage != "auto" && !langCode) {
+        s.uiLanguage = "auto";
+    }
 
     StripConfigControlChars(s.loopbackDeviceId, 512);
     StripConfigControlChars(s.appProcessName, 128);
@@ -614,7 +635,14 @@ bool IsSameSettings(const MicMixSettings& a, const MicMixSettings& b) {
            NearlyEqual(a.micGateThresholdDbfs, b.micGateThresholdDbfs) &&
            a.micUseSmoothGate == b.micUseSmoothGate &&
            a.micUseKeyboardGuard == b.micUseKeyboardGuard &&
-           a.micForceTsFilters == b.micForceTsFilters;
+           a.micForceTsFilters == b.micForceTsFilters &&
+           a.uiThemeMode == b.uiThemeMode &&
+           a.uiMiniMode == b.uiMiniMode &&
+           a.uiMiniPinned == b.uiMiniPinned &&
+           a.uiMiniX == b.uiMiniX &&
+           a.uiMiniY == b.uiMiniY &&
+           a.uiLanguage == b.uiLanguage &&
+           a.uiUpdateCheck == b.uiUpdateCheck;
 }
 
 bool IsBlockedUiProcess(uint32_t pid, const std::wstring& exeName) {
@@ -987,6 +1015,27 @@ MicGateMode ConfigStore::MicGateModeFromString(const std::string& value) {
     return MicGateMode::AutoTs;
 }
 
+std::string ConfigStore::UiThemeModeToString(UiThemeMode mode) {
+    switch (mode) {
+    case UiThemeMode::Light:
+        return "light";
+    case UiThemeMode::Dark:
+        return "dark";
+    default:
+        return "system";
+    }
+}
+
+UiThemeMode ConfigStore::UiThemeModeFromString(const std::string& value) {
+    if (value == "light") {
+        return UiThemeMode::Light;
+    }
+    if (value == "dark") {
+        return UiThemeMode::Dark;
+    }
+    return UiThemeMode::System;
+}
+
 bool ConfigStore::Load(MicMixSettings& outSettings, std::string& warning) {
     warning.clear();
     auto appendWarning = [&](const char* msg) {
@@ -1104,6 +1153,13 @@ bool ConfigStore::Load(MicMixSettings& outSettings, std::string& warning) {
     if (auto it = kv.find("mic.gate.keyboard_guard"); it != kv.end()) outSettings.micUseKeyboardGuard = ::ParseBool(it->second, outSettings.micUseKeyboardGuard);
     if (auto it = kv.find("mic.force_ts_filters"); it != kv.end()) outSettings.micForceTsFilters = ::ParseBool(it->second, outSettings.micForceTsFilters);
     parseInt("ui.last_open_tab", outSettings.uiLastOpenTab);
+    if (auto it = kv.find("ui.theme"); it != kv.end()) outSettings.uiThemeMode = UiThemeModeFromString(it->second);
+    if (auto it = kv.find("ui.mini.enabled"); it != kv.end()) outSettings.uiMiniMode = ::ParseBool(it->second, outSettings.uiMiniMode);
+    if (auto it = kv.find("ui.mini.pinned"); it != kv.end()) outSettings.uiMiniPinned = ::ParseBool(it->second, outSettings.uiMiniPinned);
+    parseInt("ui.mini.x", outSettings.uiMiniX);
+    parseInt("ui.mini.y", outSettings.uiMiniY);
+    if (auto it = kv.find("ui.language"); it != kv.end()) outSettings.uiLanguage = it->second;
+    if (auto it = kv.find("ui.update_check"); it != kv.end()) outSettings.uiUpdateCheck = ::ParseBool(it->second, outSettings.uiUpdateCheck);
     if (parseIssue) {
         appendWarning("Config parse issue detected; fallback values were used.");
     }
@@ -1140,6 +1196,15 @@ bool ConfigStore::Save(const MicMixSettings& settings, std::string& error) {
     ss << "mic.gate.keyboard_guard=" << BoolToString(safe.micUseKeyboardGuard) << "\n";
     ss << "mic.force_ts_filters=" << BoolToString(safe.micForceTsFilters) << "\n";
     ss << "ui.last_open_tab=" << safe.uiLastOpenTab << "\n";
+    ss << "ui.theme=" << UiThemeModeToString(safe.uiThemeMode) << "\n";
+    ss << "ui.mini.enabled=" << BoolToString(safe.uiMiniMode) << "\n";
+    ss << "ui.mini.pinned=" << BoolToString(safe.uiMiniPinned) << "\n";
+    ss << "ui.language=" << safe.uiLanguage << "\n";
+    ss << "ui.update_check=" << BoolToString(safe.uiUpdateCheck) << "\n";
+    if (safe.uiMiniX != kUiPosUnset && safe.uiMiniY != kUiPosUnset) {
+        ss << "ui.mini.x=" << safe.uiMiniX << "\n";
+        ss << "ui.mini.y=" << safe.uiMiniY << "\n";
+    }
 
     {
         std::ofstream out(std::filesystem::path(Utf8ToWide(tmpPath_)), std::ios::binary | std::ios::trunc);
@@ -1357,6 +1422,11 @@ TelemetrySnapshot AudioEngine::SnapshotTelemetry() const {
     t.musicActive = sourceRunning_.load(std::memory_order_relaxed) && (nowMs <= (lastSignalMs + 1200ULL));
     t.sourceClipRecent = (lastSourceClipMs != 0ULL) && (nowMs <= (lastSourceClipMs + kClipIndicatorHoldMs));
     t.micClipRecent = (lastMicClipMs != 0ULL) && (nowMs <= (lastMicClipMs + kClipIndicatorHoldMs));
+    // Short hold so the UI does not flip between words while TeamSpeak's voice activation gates.
+    const uint64_t lastSendMs = lastSendTickMs_.load(std::memory_order_relaxed);
+    t.transmitting = (lastSendMs != 0ULL) && (nowMs <= (lastSendMs + 800ULL));
+    const uint64_t lastConsumeMs = lastConsumeTickMs_.load(std::memory_order_relaxed);
+    t.captureActive = (lastConsumeMs != 0ULL) && (nowMs <= (lastConsumeMs + 1500ULL));
     return t;
 }
 
@@ -1504,6 +1574,10 @@ void AudioEngine::EditCapturedVoice(short* samples, int sampleCount, int channel
         if (forceTx && recentMusicSignal) {
             outFlags |= 2;
         }
+        // TeamSpeak's own decision (bit 2 as delivered), not the bit MicMix may add.
+        if ((upstreamFlags & 2) != 0) {
+            lastSendTickMs_.store(nowMs, std::memory_order_relaxed);
+        }
         *edited = outFlags;
         return;
     }
@@ -1587,6 +1661,10 @@ void AudioEngine::EditCapturedVoice(short* samples, int sampleCount, int channel
     }
     if (forceMusicTx) {
         outFlags |= 2;
+    }
+    // TeamSpeak's own decision (bit 2 as delivered), not the bit MicMix may add.
+    if ((upstreamFlags & 2) != 0) {
+        lastSendTickMs_.store(nowMs, std::memory_order_relaxed);
     }
     *edited = outFlags;
 }
@@ -3647,7 +3725,36 @@ void MicMixApp::SetVoiceRecordingState(bool active, uint64 schid) {
     const MicMixSettings runtimeSettings = GetSettings();
     const bool forceTsFilters = runtimeSettings.micForceTsFilters;
     if (sameSchid && nowMs <= (lastNudgeMs + kVoiceTxReapplyMs)) {
-        return;
+        static uint64_t lastVerifyMs = 0;
+        static uint64_t lastRevertLogMs = 0;
+        if (nowMs < (lastVerifyMs + kVoiceTxVerifyMs)) {
+            return;
+        }
+        lastVerifyMs = nowMs;
+        int verifyInput = INPUT_ACTIVE;
+        const unsigned int errVerifyInput = g_ts3Functions.getClientSelfVariableAsInt(
+            schid, CLIENT_INPUT_DEACTIVATED, &verifyInput);
+        char* verifyVadStr = nullptr;
+        const unsigned int errVerifyVad = g_ts3Functions.getPreProcessorConfigValue(schid, "vad", &verifyVadStr);
+        bool verifyVadOn = false;
+        if ((errVerifyVad == ERROR_ok || errVerifyVad == ERROR_ok_no_update) && verifyVadStr) {
+            verifyVadOn = (_stricmp(verifyVadStr, "true") == 0);
+        }
+        if (verifyVadStr && g_ts3Functions.freeMemory) {
+            g_ts3Functions.freeMemory(verifyVadStr);
+        }
+        const bool inputReadOk = (errVerifyInput == ERROR_ok || errVerifyInput == ERROR_ok_no_update);
+        const bool inputStillActive = !inputReadOk || (verifyInput == INPUT_ACTIVE);
+        if (inputStillActive && !verifyVadOn) {
+            return;
+        }
+        if (nowMs > (lastRevertLogMs + 5000ULL)) {
+            LogWarn("talk_mode reverted by client schid=" + std::to_string(schid) +
+                    " vad=" + std::string(verifyVadOn ? "true" : "false") +
+                    " input_state=" + std::to_string(verifyInput) + " -> reapplying");
+            lastRevertLogMs = nowMs;
+        }
+        // Fall through: re-apply the forced state right away instead of after 12 s.
     }
 
     if (recordingState == VoiceRecordingState::ActiveOtherServer) {
@@ -4224,9 +4331,18 @@ void MicMixApp::VoiceTxThreadMain() {
                                 }
                             }
 
-                            if (gateMode == MicGateMode::AutoTs) {
-                                // Strict TS auto mode: trust TS talk-status event for open/close
-                                // instead of local dB heuristics.
+                            // While MicMix forces continuous transmission, TeamSpeak's own voice
+                            // activation is switched off, so its talk status no longer reflects
+                            // speech (it reports talking all the time, or nothing). In AutoTs mode,
+                            // gate on the TS input level against the user's TS activation level
+                            // instead, which is what TeamSpeak's voice activation would do.
+                            const bool levelGate = haveMicDb;
+                            if (gateMode == MicGateMode::AutoTs && levelGate) {
+                                candidateOpen = false;
+                                haveDecision = false;
+                            }
+                            if (gateMode == MicGateMode::AutoTs && !levelGate) {
+                                // No level available: trust TS talk-status events.
                                 if (talkEventMs != 0 && nowMs <= (talkEventMs + kTalkEventFreshMs)) {
                                     candidateOpen = ownTalkStatusActive_.load(std::memory_order_acquire);
                                     haveDecision = true;
@@ -4292,7 +4408,7 @@ void MicMixApp::VoiceTxThreadMain() {
 
                             const uint64_t vadHoldMs = static_cast<uint64_t>(std::clamp(vadExtraBufferSize, 0, 50)) * 20ULL;
                             uint64_t effectiveHoldMs = vadHoldMs;
-                            if (gateMode != MicGateMode::AutoTs) {
+                            if (gateMode != MicGateMode::AutoTs || levelGate) {
                                 const uint64_t minHoldMs = keyboardGuardEnabled ? 160ULL : 40ULL;
                                 effectiveHoldMs = std::max<uint64_t>(vadHoldMs, minHoldMs);
                             }

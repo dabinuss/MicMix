@@ -81,7 +81,7 @@ Copy-Item -LiteralPath $icon16 -Destination (Join-Path $pluginIconDir "menu_icon
 $packageIni = @"
 Name = MicMix
 Type = Plugin
-Author = Dabinuss
+Author = Dabinuss, DatMayo
 Version = $Version
 Platforms = win64
 Description = Mixes an additional audio source into captured microphone audio.
